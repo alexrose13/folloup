@@ -187,26 +187,6 @@ std::string FormatLocalDate(int64_t unix_seconds, bool* time_valid_out)
     return buffer;
 }
 
-WavHeader BuildWavHeader(const recording_service::RecordedClip& clip)
-{
-    const uint32_t data_size = static_cast<uint32_t>(clip.pcm16_byte_count());
-    WavHeader header = {};
-    std::memcpy(header.riff, "RIFF", sizeof(header.riff));
-    header.chunk_size = static_cast<uint32_t>(36U + data_size);
-    std::memcpy(header.wave, "WAVE", sizeof(header.wave));
-    std::memcpy(header.fmt, "fmt ", sizeof(header.fmt));
-    header.subchunk1_size = 16;
-    header.audio_format = 1;
-    header.num_channels = 1;
-    header.sample_rate = clip.sample_rate_hz();
-    header.byte_rate = clip.sample_rate_hz() * sizeof(int16_t);
-    header.block_align = sizeof(int16_t);
-    header.bits_per_sample = 16;
-    std::memcpy(header.data, "data", sizeof(header.data));
-    header.data_size = data_size;
-    return header;
-}
-
 bool WriteFileBytes(const std::string& path, const void* data, size_t size)
 {
     errno = 0;
@@ -233,38 +213,19 @@ bool WriteFileBytes(const std::string& path, const void* data, size_t size)
     return ok;
 }
 
-bool WriteClipWav(const std::string& path, const recording_service::RecordedClip& clip)
+// Takes are recorded straight to SD, so saving one is a rename within the card, whatever its
+// length. The clip is updated at once: if a later step fails and the save is retried, the retry
+// starts from where the file now is.
+bool AdoptClipFile(const std::string& path, recording_service::RecordedClip& clip)
 {
     errno = 0;
-    FILE* file = std::fopen(path.c_str(), "wb");
-    if (file == nullptr) {
-        ESP_LOGW(kTag,
-                 "Open WAV failed: %s errno=%d (%s)",
-                 path.c_str(),
-                 errno,
-                 std::strerror(errno));
+    if (std::rename(clip.path().c_str(), path.c_str()) != 0) {
+        ESP_LOGW(kTag, "Move recording failed: %s -> %s errno=%d (%s)", clip.path().c_str(),
+                 path.c_str(), errno, std::strerror(errno));
         return false;
     }
-
-    const WavHeader header = BuildWavHeader(clip);
-    bool ok = std::fwrite(&header, sizeof(header), 1, file) == 1;
-    clip.ForEachChunk([&](const int16_t* samples, size_t sample_count) {
-        if (!ok || samples == nullptr || sample_count == 0) {
-            return;
-        }
-        ok = std::fwrite(samples, sizeof(int16_t), sample_count, file) == sample_count;
-    });
-
-    const int write_errno = errno;
-    std::fclose(file);
-    if (!ok) {
-        ESP_LOGW(kTag,
-                 "Write WAV failed: %s errno=%d (%s)",
-                 path.c_str(),
-                 write_errno,
-                 std::strerror(write_errno));
-    }
-    return ok;
+    clip.MarkPersistent(path);
+    return true;
 }
 
 std::string SerializeMetadata(const ArchiveMetadata& metadata)
@@ -467,7 +428,7 @@ bool ResolveExistingBasePath(const std::string& mount_point,
 }
 
 struct SaveClipContext {
-    const recording_service::RecordedClip* clip = nullptr;
+    recording_service::RecordedClip* clip = nullptr;
     SaveOptions options = {};
     SaveResult* result = nullptr;
 };
@@ -509,7 +470,7 @@ esp_err_t SaveClipOnMountedFilesystem(const char* mount_point, void* context)
     metadata.pending_transcription = save->options.pending_transcription;
     metadata.tag = save->options.tag;
 
-    result.clip_saved = WriteClipWav(result.recording_path, *save->clip);
+    result.clip_saved = AdoptClipFile(result.recording_path, *save->clip);
     if (!result.clip_saved) {
         result.error_code = "clip_write_failed";
         result.error_message = "Failed to save WAV to SD";
@@ -1025,7 +986,8 @@ struct LoadClipContext {
     recording_service::RecordedClipPtr* out_clip = nullptr;
 };
 
-// Read an archived PCM16-mono WAV back into a RecordedClip so it can be re-transcribed.
+// Describe an archived PCM16-mono WAV as a RecordedClip so it can be re-transcribed. Only the
+// header is read here; the audio stays on the card and is read as it is uploaded.
 esp_err_t LoadClipOnMountedFilesystem(const char* mount_point, void* context)
 {
     auto* load = static_cast<LoadClipContext*>(context);
@@ -1061,25 +1023,15 @@ esp_err_t LoadClipOnMountedFilesystem(const char* mount_point, void* context)
         file_size > static_cast<long>(sizeof(header)) ? static_cast<size_t>(file_size) - sizeof(header) : 0;
     size_t data_bytes = std::min(static_cast<size_t>(header.data_size), available_bytes);
     size_t sample_count = data_bytes / sizeof(int16_t);
-    if (sample_count == 0 || std::fseek(file, sizeof(header), SEEK_SET) != 0) {
-        std::fclose(file);
-        return ESP_FAIL;
-    }
-
-    recording_service::RecordedClip::Chunk chunk;
-    chunk.resize(sample_count);
-    const size_t read = std::fread(chunk.data(), sizeof(int16_t), sample_count, file);
     std::fclose(file);
-    if (read == 0) {
+    if (sample_count == 0) {
         return ESP_FAIL;
     }
-    chunk.resize(read);
 
     const uint32_t sample_rate = header.sample_rate != 0 ? header.sample_rate : 16000;
-    recording_service::RecordedClip::ChunkList chunks;
-    chunks.push_back(std::move(chunk));
-    *load->out_clip = std::make_shared<recording_service::RecordedClip>(sample_rate, read,
-                                                                        std::move(chunks));
+    *load->out_clip = std::make_shared<recording_service::RecordedClip>(
+        sample_rate, sample_count, wav_path,
+        recording_service::RecordedClip::FileOwnership::kPersistent);
     return ESP_OK;
 }
 
@@ -1306,7 +1258,7 @@ void RefreshWorkerTask(void*)
 
 }  // namespace
 
-SaveResult SaveClip(const recording_service::RecordedClip& clip, const SaveOptions& options)
+SaveResult SaveClip(recording_service::RecordedClip& clip, const SaveOptions& options)
 {
     SaveResult result = {};
     if (clip.empty()) {

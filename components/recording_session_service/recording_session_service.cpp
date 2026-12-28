@@ -3,16 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <memory>
 #include <mutex>
 #include <string>
 
 #include "esp_log.h"
-#include "followup_task_config.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "gemini_service.h"
-#include "playback_service.h"
 #include "storage_service.h"
 #include "system_sound_service.h"
 #include "topic_service.h"
@@ -26,7 +21,6 @@ constexpr const char* kArmedStatus = "Keep holding to record";
 constexpr const char* kRecordingStatus = "Recording";
 constexpr const char* kStartCueStatus = "Starting recording";
 constexpr const char* kStopCueStatus = "Finishing recording";
-constexpr const char* kPlayingBackStatus = "Playing back";
 constexpr const char* kChooseTagStatus = "Choose recording type";
 constexpr const char* kSavingStatus = "Saving recording";
 constexpr const char* kTranscribingStatus = "Transcribing recording";
@@ -65,7 +59,6 @@ std::string s_pending_recording_id = {};
 // result that arrives after the session has moved on (cancel, failure, a new recording)
 // no longer matches and is dropped instead of driving a stale transition.
 uint32_t s_cue_token = 0;
-std::atomic<bool> s_playback_worker_active{false};
 // Live Wi-Fi connectivity, pushed in from app_shell (mirrors gemini_service/timezone_service's
 // SetNetworkState/SetNetworkConnected hooks). gemini_service's `ready` flag alone reflects
 // "configured and has authenticated at some point" -- it does not reset on a later
@@ -123,10 +116,7 @@ GuardrailResult ValidateClip(const recording_service::RecordedClip& clip, uint32
     };
 
     bool accepted = false;
-    clip.ForEachChunk([&](const int16_t* chunk_data, size_t chunk_size) {
-        if (accepted || chunk_data == nullptr) {
-            return;
-        }
+    const bool read_all = clip.ForEachChunk([&](const int16_t* chunk_data, size_t chunk_size) {
         for (size_t index = 0; index < chunk_size; ++index) {
             int32_t amplitude = chunk_data[index];
             if (amplitude < 0) {
@@ -136,10 +126,18 @@ GuardrailResult ValidateClip(const recording_service::RecordedClip& clip, uint32
             ++window_fill;
             if (window_fill >= kSignalWindowSamples && finish_window()) {
                 accepted = true;
-                break;
+                return false;
             }
         }
+        return true;
     });
+    if (!accepted && !read_all) {
+        return {
+            .accepted = false,
+            .error_code = "clip_read_failed",
+            .status_message = "Couldn't read SD card",
+        };
+    }
     if (!accepted && finish_window()) {
         accepted = true;
     }
@@ -251,35 +249,12 @@ void NotifyLocked()
     handler(event, context);
 }
 
-// Playback blocks for the length of the clip, so it cannot run on the sound-cue callback
-// task. This mirrors the details page's short-lived worker: the shared_ptr keeps the PSRAM
-// clip alive for the duration even though nothing else references it yet.
-constexpr uint32_t kPlaybackWorkerStackWords = 4096;
-
-void AdvanceToTagSelection(const char* reason);
-
-void PlaybackWorker(void* arg)
-{
-    std::unique_ptr<recording_service::RecordedClipPtr> clip(
-        static_cast<recording_service::RecordedClipPtr*>(arg));
-    if (clip != nullptr && *clip != nullptr) {
-        const esp_err_t err = playback_service::PlayClip(*clip);
-        if (err != ESP_OK) {
-            ESP_LOGW(kTag, "Clip playback failed: %s", esp_err_to_name(err));
-        }
-    }
-    s_playback_worker_active.store(false, std::memory_order_release);
-    AdvanceToTagSelection("playback finished");
-    vTaskDelete(nullptr);
-}
-
-// Every route out of the stop cue lands here: playback done, playback refused to start, or
-// the stop cue itself failed. The clip is still unsaved, so the tag menu's Discard option
-// is what throws away a bad take.
+// Every route out of the stop cue lands here, whether it played or not. The take is on the card
+// but not yet in the archive, so the tag menu's Discard option is what throws away a bad one.
 void AdvanceToTagSelection(const char* reason)
 {
     std::lock_guard<std::mutex> lock(s_mutex);
-    if (s_snapshot.phase != Phase::kStopCue && s_snapshot.phase != Phase::kPlayingBack) {
+    if (s_snapshot.phase != Phase::kStopCue) {
         return;
     }
     ESP_LOGI(kTag, "Advancing to tag selection (%s)", reason);
@@ -290,62 +265,17 @@ void AdvanceToTagSelection(const char* reason)
     NotifyLocked();
 }
 
-// Replays the take the user just recorded. Returns false when playback could not be
-// started, so the caller can fall through to tag selection rather than stranding the
-// session in kStopCue.
-bool StartClipPlayback(const recording_service::RecordedClipPtr& clip)
-{
-    if (clip == nullptr || clip->empty()) {
-        return false;
-    }
-    bool expected = false;
-    if (!s_playback_worker_active.compare_exchange_strong(expected, true)) {
-        return false;
-    }
-
-    // Publish kPlayingBack before the worker can exist. The worker advances to tag
-    // selection the moment it finishes, and a very short clip would otherwise beat this
-    // update -- leaving the phase stuck on kPlayingBack after the menu had already opened.
-    {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        s_snapshot.phase = Phase::kPlayingBack;
-        s_snapshot.last_status_message = kPlayingBackStatus;
-        NotifyLocked();
-    }
-
-    auto* clip_copy = new recording_service::RecordedClipPtr(clip);
-    if (xTaskCreate(&PlaybackWorker, "clip_playback", kPlaybackWorkerStackWords, clip_copy,
-                    followup_task_config::kPriorityStorage, nullptr) != pdPASS) {
-        delete clip_copy;
-        s_playback_worker_active.store(false, std::memory_order_release);
-        ESP_LOGW(kTag, "Failed to start clip playback worker");
-        // Phase is kPlayingBack here, which AdvanceToTagSelection accepts, so the caller's
-        // fallback still lands correctly.
-        return false;
-    }
-    return true;
-}
-
-// Fires once the stop cue has finished (or failed). Playing the clip under the cue would
-// overlap two streams on the same codec output, so the replay waits for it.
 void HandleStopCueResult(uint32_t token, SoundCuePlaybackResult result)
 {
-    recording_service::RecordedClipPtr clip = nullptr;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         if (token != s_cue_token || s_snapshot.phase != Phase::kStopCue) {
             return;
         }
     }
-    if (result != SoundCuePlaybackResult::kCompleted) {
-        AdvanceToTagSelection("stop cue did not complete");
-        return;
-    }
-
-    clip = recording_service::GetRecordedClip();
-    if (!StartClipPlayback(clip)) {
-        AdvanceToTagSelection("playback unavailable");
-    }
+    AdvanceToTagSelection(result == SoundCuePlaybackResult::kCompleted
+                              ? "stop cue finished"
+                              : "stop cue did not complete");
 }
 
 void HandleStartCueResult(uint32_t token, SoundCuePlaybackResult)
@@ -507,6 +437,7 @@ bool BeginArchivedTranscription(const std::string& recording_id)
         std::lock_guard<std::mutex> lock(s_mutex);
         s_snapshot.clip_saved = true;  // the recording already lives on SD
         s_snapshot.transcript_saved = false;
+        s_snapshot.last_saved_recording_id.clear();  // not a new take
         s_pending_recording_id = recording_id;
     }
 
@@ -541,17 +472,18 @@ bool HandlePowerPressDown(const Context& context)
         return false;
     }
 
+    // Evaluated before taking s_mutex; see HandleRecordingEvent on lock order.
+    const BlockedReason blocked_reason = EvaluateBlockedReason(context);
     {
         std::lock_guard<std::mutex> lock(s_mutex);
-        // No new take while the previous one is still being cued, replayed, or resolved.
+        // No new take while the previous one is still being cued, written out, or resolved.
         if (s_snapshot.phase == Phase::kStartCue || s_snapshot.phase == Phase::kStopCue ||
-            s_snapshot.phase == Phase::kPlayingBack ||
+            s_snapshot.phase == Phase::kSaving ||
             s_snapshot.phase == Phase::kAwaitingTagSelection ||
             s_snapshot.phase == Phase::kTranscribing) {
             return false;
         }
 
-        const BlockedReason blocked_reason = EvaluateBlockedReason(context);
         if (blocked_reason != BlockedReason::kNone) {
             MarkBlockedLocked(blocked_reason);
             NotifyLocked();
@@ -586,9 +518,9 @@ bool HandlePowerLongPressStart(const Context& context)
         return false;
     }
 
+    const BlockedReason blocked_reason = EvaluateBlockedReason(context);
     {
         std::lock_guard<std::mutex> lock(s_mutex);
-        const BlockedReason blocked_reason = EvaluateBlockedReason(context);
         if (blocked_reason != BlockedReason::kNone) {
             MarkBlockedLocked(blocked_reason);
             NotifyLocked();
@@ -601,13 +533,18 @@ bool HandlePowerLongPressStart(const Context& context)
 
     // Capture starts before the cue, not after it: waiting for the cue to finish would
     // swallow the first word. The cue overlaps the opening moments of the take.
-    const esp_err_t err = recording_service::Start(recording_service::StartMode::kFresh);
+    const esp_err_t err = recording_service::Start();
+    if (err != ESP_OK) {
+        (void)recording_service::Cancel();  // disarm the microphone
+    }
     uint32_t cue_token = 0;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         if (err != ESP_OK) {
             s_snapshot.phase = Phase::kFailed;
-            s_snapshot.last_status_message = "Recording failed to start";
+            s_snapshot.last_status_message =
+                err == ESP_ERR_NOT_FOUND ? "Insert an SD card to record"
+                                         : "Recording failed to start";
             s_snapshot.last_error_code = "record_start_failed";
             s_snapshot.last_error_message = esp_err_to_name(err);
             NotifyLocked();
@@ -710,10 +647,11 @@ bool SubmitTagSelection(int selected_index)
     }
 
     if (kTagOptions[static_cast<size_t>(selected_index)].is_topic) {
-        // Never archived -- transcribed straight from the in-memory clip and distilled into a
+        // Never archived -- transcribed from the temporary take and distilled into a
         // topic name on gemini_service's worker task (Transcribe/GenerateText are blocking HTTP
         // calls and must not run on the caller's task). The clip is handed to the worker job and
-        // discarded from recording_service immediately after, same as the normal transcribe path
+        // released by recording_service immediately after (the file is deleted once the job drops
+        // the last reference), same as the normal transcribe path
         // does right after transcription_service::BeginTranscription accepts a clip.
         recording_service::RecordedClipPtr clip = recording_service::GetRecordedClip();
         recording_service::DiscardClip();
@@ -793,6 +731,12 @@ bool SubmitTagSelection(int selected_index)
         s_pending_recording_id = save_result.recording_id;
     }
 
+    if (!save_result.clip_saved) {
+        // Don't let the clip take its audio with it: the WAV stays where it was recorded, so it
+        // can still be copied off the card.
+        clip->MarkPersistent(clip->path());
+    }
+
     if (should_transcribe && transcription_service::BeginTranscription(clip)) {
         recording_service::DiscardClip();
         std::lock_guard<std::mutex> lock(s_mutex);
@@ -847,6 +791,9 @@ void HandleRecordingEvent(const recording_service::Event& event)
     bool discard_invalid_clip = false;
     bool queue_stop_cue = false;
     uint32_t cue_token = 0;
+    // Read before taking s_mutex: transcription_service calls into this service with its own
+    // lock held, so taking the two in the other order could deadlock.
+    const bool transcription_in_flight = transcription_service::GetSnapshot().request_in_flight;
 
     if (event.state == recording_service::State::kClipReady && event.ui_state.has_clip) {
         clip = recording_service::GetRecordedClip();
@@ -859,7 +806,7 @@ void HandleRecordingEvent(const recording_service::Event& event)
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         SyncRecordingStateLocked(event.ui_state);
-        s_snapshot.request_in_flight = transcription_service::GetSnapshot().request_in_flight;
+        s_snapshot.request_in_flight = transcription_in_flight;
 
         if (event.state == recording_service::State::kArmed && s_snapshot.phase == Phase::kIdle) {
             s_snapshot.phase = Phase::kArmed;
@@ -873,7 +820,7 @@ void HandleRecordingEvent(const recording_service::Event& event)
             }
         } else if (event.state == recording_service::State::kClipReady) {
             if (should_show_tag_selection) {
-                // Stop cue first, then playback, then the tag menu. HandleStopCueResult
+                // Stop cue first, then the tag menu. HandleStopCueResult
                 // drives the rest; queue_stop_cue defers the PlayCue call until the lock
                 // is released so the callback cannot deadlock on a fast cue.
                 cue_token = ++s_cue_token;
@@ -890,11 +837,28 @@ void HandleRecordingEvent(const recording_service::Event& event)
                 s_snapshot.last_error_code = guardrail.error_code;
                 s_snapshot.last_error_message = guardrail.status_message;
             }
+        } else if (event.state == recording_service::State::kIdle && !event.ui_state.saving &&
+                   (s_snapshot.phase == Phase::kStartCue ||
+                    s_snapshot.phase == Phase::kRecording ||
+                    s_snapshot.phase == Phase::kSaving) &&
+                   (event.ui_state.stop_reason == recording_service::StopReason::kError ||
+                    event.ui_state.stop_reason == recording_service::StopReason::kFinished)) {
+            // The take ended without a clip: the card failed, or nothing was captured.
+            const bool card_failed =
+                event.ui_state.stop_reason == recording_service::StopReason::kError;
+            s_snapshot.phase = Phase::kFailed;
+            s_snapshot.last_status_message =
+                card_failed ? "SD card error, recording stopped" : "Recording too short";
+            s_snapshot.last_error_code = card_failed ? "record_write_failed" : "empty_audio";
+            s_snapshot.last_error_message = s_snapshot.last_status_message;
         }
 
         NotifyLocked();
     }
     if (discard_invalid_clip) {
+        if (guardrail.error_code == std::string_view("clip_read_failed")) {
+            clip->MarkPersistent(clip->path());  // unreadable now is not the same as worthless
+        }
         recording_service::DiscardClip();
     }
     if (queue_stop_cue) {
@@ -1009,8 +973,6 @@ const char* PhaseName(Phase phase)
             return "recording";
         case Phase::kStopCue:
             return "stop_cue";
-        case Phase::kPlayingBack:
-            return "playing_back";
         case Phase::kAwaitingTagSelection:
             return "awaiting_tag_selection";
         case Phase::kSaving:

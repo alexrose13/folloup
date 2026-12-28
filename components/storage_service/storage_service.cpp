@@ -759,6 +759,33 @@ esp_err_t RunWithMountedFilesystem(MountedFilesystemHandler handler, void* conte
     return err;
 }
 
+esp_err_t RunStreamIo(MountedFilesystemHandler handler, void* context)
+{
+    if (handler == nullptr) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    std::lock_guard<std::mutex> card_lock(s_card_mutex);
+    SdCard& card = Card();
+    if (!card.IsMounted()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = handler(card.mount_point().c_str(), context);
+    if (ShouldRetryMountedFilesystemOperation(err, card)) {
+        ESP_LOGW(kTag, "Stream I/O failed: %s; remounting SD and retrying once",
+                 esp_err_to_name(err));
+        card.Unmount();
+        err = MountCardLocked(card);
+        if (err == ESP_OK) {
+            err = handler(card.mount_point().c_str(), context);
+        }
+    }
+    return err;
+}
+
 esp_err_t RecoverAfterLightSleep()
 {
     if (!s_initialized) {

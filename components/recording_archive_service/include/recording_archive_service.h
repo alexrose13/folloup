@@ -138,7 +138,7 @@ void RefreshAsync();
 std::vector<RecordingEntry> ListRecordings(esp_err_t* status = nullptr);
 // Delete a recording and all of its sidecar files (.wav/.json/.txt), then re-aggregate.
 bool DeleteRecording(const std::string& recording_id);
-// Load an archived recording's WAV back into an in-memory clip (e.g. to re-transcribe it).
+// Open an archived recording's WAV as a clip (e.g. to re-transcribe it).
 // Runs SD I/O on the caller's task; returns nullptr when the clip can't be read.
 recording_service::RecordedClipPtr LoadClip(const std::string& recording_id);
 
@@ -175,7 +175,9 @@ int GetArchiveAfterDays();
 // re-scan so lowering it is reflected right away. Returns false for an out-of-range value.
 bool SetArchiveAfterDays(int days);
 
-SaveResult SaveClip(const recording_service::RecordedClip& clip,
+// Moves an unsaved take into the archive and writes its metadata. On success the clip refers to
+// the archived file.
+SaveResult SaveClip(recording_service::RecordedClip& clip,
                     const SaveOptions& options = {});
 SaveResult SaveTranscript(const std::string& recording_id, const std::string& transcript);
 

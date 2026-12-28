@@ -65,6 +65,12 @@ bool IsWriteBusy();
 Snapshot GetSnapshot();
 bool GetStorageStats(StorageStats* stats);
 esp_err_t RunWithMountedFilesystem(MountedFilesystemHandler handler, void* context);
+// For small, frequent I/O on an already-mounted card (streaming a recording to or from SD).
+// Holds the card lock and retries once after a remount like RunWithMountedFilesystem, but never
+// reports IsWriteBusy() and fires no events: button input is ignored while the card is "busy",
+// so a streaming write that set the flag could swallow the release that ends the recording.
+// The handler can run twice, so it must be idempotent, and it must not keep a file open.
+esp_err_t RunStreamIo(MountedFilesystemHandler handler, void* context);
 
 // Re-initialize the SD card after light sleep. The SDMMC card loses its state
 // across a light-sleep cycle, so the cached mount handle is stale on wake and

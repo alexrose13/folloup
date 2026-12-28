@@ -24,6 +24,7 @@
 #include "freertos/task.h"
 #include "gemini_service.h"
 #include "imu_service.h"
+#include "input_callback_dispatcher.h"
 #include "input_focus_runtime.h"
 #include "input_runtime_setup.h"
 #include "lock_screen_runtime.h"
@@ -1008,6 +1009,27 @@ void HandleTranscriptionEvent(const transcription_service::Event& event, void*)
     recording_session_service::HandleTranscriptionEvent(event);
 }
 
+// A finished recording opens straight to its transcript. Back returns Home, since no list led
+// here. Runs on the input task, like every other navigation, and stays out of the way when the
+// user has moved on to something the page would cover.
+void OpenFinishedTranscript(const std::string& recording_id)
+{
+    if (!s_startup_complete.load(std::memory_order_relaxed) || lock_screen_runtime::IsActive() ||
+        overlay_runtime::IsInputCaptured() ||
+        device_sleep_service::GetSnapshot().runtime.stage !=
+            device_sleep_service::Stage::kAwake ||
+        recording_session_service::GetSnapshot().phase !=
+            recording_session_service::Phase::kComplete) {
+        ESP_LOGI(kTag, "Transcript ready, not opening it over the current activity");
+        return;
+    }
+    const esp_err_t err = ShowDetailsScreen(recording_id, DetailsPageSource::kUnknown,
+                                            display_service::RefreshMode::kFull);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(kTag, "Open finished transcript failed: %s", esp_err_to_name(err));
+    }
+}
+
 void HandleRecordingSessionEvent(const recording_session_service::Event& event, void*)
 {
     ESP_LOGI(kTag,
@@ -1097,6 +1119,13 @@ void HandleRecordingSessionEvent(const recording_session_service::Event& event, 
             // A saved transcript flips the recording's has_transcript flag, which fires an archive
             // event; HandleRecordingArchiveEvent re-syncs whichever page is on screen (so the card
             // swaps "audio only" for the transcript). No page-specific reload is needed here.
+            if (event.snapshot.transcript_saved &&
+                !event.snapshot.last_saved_recording_id.empty()) {
+                InputCallbackDispatcher::GetInstance().Dispatch(
+                    [recording_id = event.snapshot.last_saved_recording_id]() {
+                        OpenFinishedTranscript(recording_id);
+                    });
+            }
             break;
         }
         case recording_session_service::Phase::kFailed: {
@@ -1114,11 +1143,10 @@ void HandleRecordingSessionEvent(const recording_session_service::Event& event, 
         }
         // kStartCue/kStopCue own their own audio, and kRecording is now reached only after
         // the start cue has finished -- emitting kRecordingStart here as well would put two
-        // sounds back to back on every take. kPlayingBack is the clip itself.
+        // sounds back to back on every take.
         case recording_session_service::Phase::kStartCue:
         case recording_session_service::Phase::kRecording:
         case recording_session_service::Phase::kStopCue:
-        case recording_session_service::Phase::kPlayingBack:
         case recording_session_service::Phase::kIdle:
         case recording_session_service::Phase::kArmed:
         case recording_session_service::Phase::kSaving:

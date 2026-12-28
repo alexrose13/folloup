@@ -1,6 +1,7 @@
 #include "recording_service.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -9,6 +10,7 @@
 #include <utility>
 
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "followup_task_config.h"
 #include "freertos/FreeRTOS.h"
@@ -21,15 +23,26 @@ namespace recording_service {
 namespace {
 
 constexpr const char* kTag = "RecordingService";
-constexpr uint32_t kPrerollMs = 1000;
-constexpr uint32_t kMaxRecordingMs = 10000;
+constexpr uint32_t kMaxRecordingMs = 10 * 60 * 1000;
 constexpr size_t kCaptureChunkSamples = 480;
-constexpr size_t kClipChunkSamples = 4096;
 constexpr uint32_t kCaptureTaskStackWords = 4096;
+// The writer also delivers the clip-ready event, whose handlers read the clip and drive UI.
+constexpr uint32_t kWriterTaskStackWords = 8192;
+constexpr size_t kWavHeaderBytes = 44;
+constexpr const char* kTakeDirectory = "recordings";
+
 
 // The ES8311 codec captures at a single duplex rate; recordings and the Gemini
 // uplink are 16 kHz, so no resampling is needed.
 constexpr uint32_t kSampleRateHz = 16000;
+
+// Audio waiting to be written. SD cards can stall for a second or more while they erase, and
+// capture must never wait for them, so this has to outlast the worst stall.
+constexpr size_t kPendingCapacitySamples = kSampleRateHz * 8;
+// Write about twice a second: rare enough to be cheap, often enough that losing power costs
+// only the last moment of a take.
+constexpr size_t kWriteBatchSamples = kSampleRateHz / 2;
+constexpr size_t kReadBatchSamples = 16384;
 
 // Owned by the board (waveshare_board::GetAudioCodec); the recording service only
 // borrows it for input capture.
@@ -69,106 +82,66 @@ struct WavHeader {
 
 static_assert(sizeof(WavHeader) == 44, "WAV header must be 44 bytes");
 
-class PcmRingBuffer {
+static_assert(sizeof(WavHeader) == kWavHeaderBytes);
+
+// Bounded FIFO between the capture task and the SD writer. Guarded by s_mutex.
+class PcmFifo {
 public:
     void Reset(size_t capacity_samples)
     {
         samples_.assign(capacity_samples, 0);
-        capacity_ = capacity_samples;
-        write_index_ = 0;
-        size_ = 0;
+        Clear();
     }
 
     void Clear()
     {
-        write_index_ = 0;
+        read_index_ = 0;
         size_ = 0;
     }
 
-    void Push(const int16_t* samples, size_t sample_count)
-    {
-        if (samples == nullptr || sample_count == 0 || capacity_ == 0) {
-            return;
-        }
+    size_t size() const { return size_; }
 
-        for (size_t i = 0; i < sample_count; ++i) {
-            samples_[write_index_] = samples[i];
-            write_index_ = (write_index_ + 1) % capacity_;
-            if (size_ < capacity_) {
-                ++size_;
-            }
+    // Returns how many samples fit; the rest are dropped.
+    size_t Push(const int16_t* samples, size_t sample_count)
+    {
+        const size_t capacity = samples_.size();
+        const size_t accepted = std::min(sample_count, capacity - size_);
+        for (size_t done = 0; done < accepted;) {
+            const size_t at = (read_index_ + size_) % capacity;
+            const size_t run = std::min(accepted - done, capacity - at);
+            std::copy_n(samples + done, run, samples_.data() + at);
+            size_ += run;
+            done += run;
         }
+        return accepted;
     }
 
-    void ForEachOrdered(const std::function<void(const int16_t*, size_t)>& visitor) const
+    size_t Pop(int16_t* out, size_t max_samples)
     {
-        if (!visitor || size_ == 0 || capacity_ == 0) {
-            return;
+        const size_t capacity = samples_.size();
+        const size_t count = std::min(max_samples, size_);
+        for (size_t done = 0; done < count;) {
+            const size_t run = std::min(count - done, capacity - read_index_);
+            std::copy_n(samples_.data() + read_index_, run, out + done);
+            read_index_ = (read_index_ + run) % capacity;
+            size_ -= run;
+            done += run;
         }
-
-        const size_t start = (write_index_ + capacity_ - size_) % capacity_;
-        const size_t first_count = std::min(size_, capacity_ - start);
-        visitor(samples_.data() + start, first_count);
-        const size_t remaining = size_ - first_count;
-        if (remaining > 0) {
-            visitor(samples_.data(), remaining);
-        }
+        return count;
     }
 
 private:
-    size_t capacity_ = 0;
-    size_t write_index_ = 0;
-    size_t size_ = 0;
     PsramVector<int16_t> samples_;
+    size_t read_index_ = 0;
+    size_t size_ = 0;
 };
 
-class ClipBuffer {
-public:
-    void Clear()
-    {
-        chunks_.clear();
-        sample_count_ = 0;
-    }
-
-    size_t Append(const int16_t* samples, size_t sample_count, size_t max_samples)
-    {
-        if (samples == nullptr || sample_count == 0 || sample_count_ >= max_samples) {
-            return 0;
-        }
-
-        size_t appended = 0;
-        while (appended < sample_count && sample_count_ < max_samples) {
-            if (chunks_.empty() || chunks_.back().size() == kClipChunkSamples) {
-                chunks_.emplace_back();
-                chunks_.back().reserve(kClipChunkSamples);
-            }
-
-            auto& chunk = chunks_.back();
-            const size_t chunk_space = kClipChunkSamples - chunk.size();
-            const size_t total_space = max_samples - sample_count_;
-            const size_t to_copy = std::min({sample_count - appended, chunk_space, total_space});
-            chunk.insert(chunk.end(), samples + appended, samples + appended + to_copy);
-            appended += to_copy;
-            sample_count_ += to_copy;
-        }
-        return appended;
-    }
-
-    RecordedClipPtr Finalize(uint32_t sample_rate_hz)
-    {
-        RecordedClip::ChunkList chunks;
-        chunks.reserve(chunks_.size());
-        for (auto& chunk : chunks_) {
-            chunks.push_back(std::move(chunk));
-        }
-        return std::make_shared<RecordedClip>(sample_rate_hz, sample_count_, std::move(chunks));
-    }
-
-    size_t sample_count() const { return sample_count_; }
-
-private:
-    std::vector<PsramVector<int16_t>> chunks_;
-    size_t sample_count_ = 0;
+// The writer task owns the take's file from Start() until it returns to kNone.
+enum class TakeState : uint8_t {
+    kNone = 0,
+    kStreaming,
+    kFinishing,
+    kCanceling,
 };
 
 std::mutex s_mutex;
@@ -191,37 +164,15 @@ bool s_recording = false;
 bool s_capture_preview = false;
 esp_timer_handle_t s_preview_timer = nullptr;
 bool s_has_clip = false;
-bool s_saving = false;
-bool s_exporting = false;
 uint8_t s_input_level_percent = 0;
 StopReason s_stop_reason = StopReason::kNone;
-PcmRingBuffer s_preroll_buffer;
-ClipBuffer s_clip_buffer;
+PcmFifo s_pending;
+TakeState s_take_state = TakeState::kNone;
+std::string s_take_path;
+size_t s_captured_samples = 0;
+size_t s_dropped_samples = 0;
+TaskHandle_t s_writer_task = nullptr;
 RecordedClipPtr s_last_clip;
-
-void SetSaveExportActive(bool active);
-
-class SaveExportGuard {
-public:
-    SaveExportGuard()
-    {
-        SetSaveExportActive(true);
-    }
-
-    ~SaveExportGuard()
-    {
-        SetSaveExportActive(false);
-    }
-
-    SaveExportGuard(const SaveExportGuard&) = delete;
-    SaveExportGuard& operator=(const SaveExportGuard&) = delete;
-};
-
-size_t PrerollCapacitySamples()
-{
-    return static_cast<size_t>(
-        (static_cast<uint64_t>(kSampleRateHz) * kPrerollMs) / 1000U);
-}
 
 size_t MaxRecordingSamples()
 {
@@ -251,9 +202,8 @@ UiState BuildUiStateLocked()
     state.recording = s_recording;
     state.preview = s_capture_preview;
     state.has_clip = s_has_clip;
-    state.saving = s_saving;
-    state.exporting = s_exporting;
-    state.recorded_samples = s_clip_buffer.sample_count();
+    state.saving = s_take_state == TakeState::kFinishing;
+    state.recorded_samples = s_captured_samples;
     if (s_has_clip && s_last_clip) {
         state.recorded_samples = s_last_clip->sample_count();
     }
@@ -275,75 +225,101 @@ Event BuildEvent()
     return event;
 }
 
-bool PathUsesStorageMount(const char* path)
+WavHeader BuildWavHeader(uint32_t sample_rate_hz, size_t sample_count);
+
+struct AppendContext {
+    const char* path = nullptr;
+    const int16_t* samples = nullptr;
+    size_t sample_count = 0;
+    size_t samples_before = 0;
+};
+
+// Writes one batch at an explicit offset (so a retry is harmless), then rewrites the header.
+// The file is a complete, playable WAV after every batch, even if power is lost.
+esp_err_t AppendToTake(const char* mount_point, void* context)
 {
-    if (path == nullptr) {
-        return false;
+    const auto* append = static_cast<const AppendContext*>(context);
+    if (append->samples_before == 0) {
+        const std::string directory = std::string(mount_point) + "/" + kTakeDirectory;
+        (void)mkdir(directory.c_str(), 0775);
     }
 
-    const char* mount_point = storage_service::MountPoint();
-    if (mount_point == nullptr) {
-        return false;
-    }
-
-    const size_t mount_len = std::strlen(mount_point);
-    return std::strncmp(path, mount_point, mount_len) == 0 &&
-           (path[mount_len] == '\0' || path[mount_len] == '/');
-}
-
-WavHeader BuildWavHeader(const RecordedClip& clip);
-
-esp_err_t WriteClipToPath(const RecordedClip& clip, const char* path)
-{
-    struct stat st = {};
-    if (stat(path, &st) == 0) {
-        unlink(path);
-    }
-
-    FILE* file = std::fopen(path, "wb");
+    FILE* file = std::fopen(append->path, append->samples_before == 0 ? "wb" : "r+b");
     if (file == nullptr) {
-        ESP_LOGW(kTag, "Open WAV file failed: %s", path);
+        ESP_LOGW(kTag, "Open take failed: %s errno=%d", append->path, errno);
         return ESP_FAIL;
     }
 
-    const WavHeader header = BuildWavHeader(clip);
-    bool ok = std::fwrite(&header, sizeof(header), 1, file) == 1;
-    if (ok) {
-        clip.ForEachChunk([&](const int16_t* samples, size_t sample_count) {
-            if (!ok || samples == nullptr || sample_count == 0) {
-                return;
-            }
-            ok = std::fwrite(samples, sizeof(int16_t), sample_count, file) == sample_count;
-        });
+    const WavHeader header =
+        BuildWavHeader(kSampleRateHz, append->samples_before + append->sample_count);
+    const long data_offset =
+        static_cast<long>(kWavHeaderBytes + append->samples_before * sizeof(int16_t));
+    bool ok = true;
+    if (append->samples_before == 0) {
+        ok = std::fwrite(&header, sizeof(header), 1, file) == 1;
+    } else {
+        ok = std::fseek(file, data_offset, SEEK_SET) == 0;
     }
-
-    std::fclose(file);
-    if (!ok) {
-        ESP_LOGW(kTag, "Write WAV file failed: %s", path);
+    ok = ok && std::fwrite(append->samples, sizeof(int16_t), append->sample_count, file) ==
+                   append->sample_count;
+    if (ok && append->samples_before != 0) {
+        ok = std::fseek(file, 0, SEEK_SET) == 0 &&
+             std::fwrite(&header, sizeof(header), 1, file) == 1;
+    }
+    // fclose flushes, so its result is part of whether the write worked.
+    const bool closed = std::fclose(file) == 0;
+    if (!ok || !closed) {
+        ESP_LOGW(kTag, "Write take failed: %s errno=%d", append->path, errno);
         return ESP_FAIL;
     }
-
-    ESP_LOGI(kTag, "Saved WAV: path=%s samples=%u duration_ms=%u bytes=%u",
-             path,
-             static_cast<unsigned>(clip.sample_count()),
-             static_cast<unsigned>(clip.duration_ms()),
-             static_cast<unsigned>(clip.wav_byte_count()));
     return ESP_OK;
 }
 
-struct SaveClipContext {
-    RecordedClipPtr clip;
+struct ReadContext {
     const char* path = nullptr;
+    int16_t* samples = nullptr;
+    size_t sample_count = 0;
+    size_t first_sample = 0;
 };
 
-esp_err_t SaveClipViaMountedFilesystem(const char*, void* context)
+esp_err_t ReadFromClip(const char*, void* context)
 {
-    auto* save = static_cast<SaveClipContext*>(context);
-    if (save == nullptr || !save->clip || save->path == nullptr) {
-        return ESP_ERR_INVALID_ARG;
+    const auto* read = static_cast<const ReadContext*>(context);
+    FILE* file = std::fopen(read->path, "rb");
+    if (file == nullptr) {
+        ESP_LOGW(kTag, "Open clip failed: %s errno=%d", read->path, errno);
+        return ESP_FAIL;
     }
+    const long offset =
+        static_cast<long>(kWavHeaderBytes + read->first_sample * sizeof(int16_t));
+    const bool ok = std::fseek(file, offset, SEEK_SET) == 0 &&
+                    std::fread(read->samples, sizeof(int16_t), read->sample_count, file) ==
+                        read->sample_count;
+    std::fclose(file);
+    return ok ? ESP_OK : ESP_FAIL;
+}
 
-    return WriteClipToPath(*save->clip, save->path);
+esp_err_t UnlinkFile(const char*, void* context)
+{
+    const char* path = static_cast<const char*>(context);
+    errno = 0;
+    return unlink(path) == 0 || errno == ENOENT ? ESP_OK : ESP_FAIL;
+}
+
+void DeleteTakeFile(const std::string& path)
+{
+    const esp_err_t err =
+        storage_service::RunStreamIo(UnlinkFile, const_cast<char*>(path.c_str()));
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "Delete take failed: %s (%s)", path.c_str(), esp_err_to_name(err));
+    }
+}
+
+void WakeWriter()
+{
+    if (s_writer_task != nullptr) {
+        xTaskNotifyGive(s_writer_task);
+    }
 }
 
 void Notify()
@@ -387,20 +363,9 @@ void ArmPreviewTimerCallback(void*)
     }
 }
 
-void SetSaveExportActive(bool active)
+WavHeader BuildWavHeader(uint32_t sample_rate_hz, size_t sample_count)
 {
-    {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        s_saving = active;
-        s_exporting = active;
-    }
-    ESP_LOGI(kTag, "Recording save/export %s", active ? "started" : "finished");
-    Notify();
-}
-
-WavHeader BuildWavHeader(const RecordedClip& clip)
-{
-    const uint32_t data_size = static_cast<uint32_t>(clip.pcm16_byte_count());
+    const uint32_t data_size = static_cast<uint32_t>(sample_count * sizeof(int16_t));
     WavHeader header = {};
     std::memcpy(header.riff, "RIFF", sizeof(header.riff));
     header.chunk_size = static_cast<uint32_t>(36U + data_size);
@@ -409,8 +374,8 @@ WavHeader BuildWavHeader(const RecordedClip& clip)
     header.subchunk1_size = 16;
     header.audio_format = 1;
     header.num_channels = 1;
-    header.sample_rate = clip.sample_rate_hz();
-    header.byte_rate = clip.sample_rate_hz() * sizeof(int16_t);
+    header.sample_rate = sample_rate_hz;
+    header.byte_rate = sample_rate_hz * sizeof(int16_t);
     header.block_align = sizeof(int16_t);
     header.bits_per_sample = 16;
     std::memcpy(header.data, "data", sizeof(header.data));
@@ -443,23 +408,23 @@ void CaptureTask(void*)
         const size_t read_count = static_cast<size_t>(samples_read);
 
         bool reached_max = false;
+        bool wake_writer = false;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             s_input_level_percent = CalculateInputLevelPercent(samples.data(), read_count);
 
-            if (s_capture_armed) {
-                s_preroll_buffer.Push(samples.data(), read_count);
-            }
-
             if (s_recording) {
-                s_clip_buffer.Append(samples.data(), read_count, MaxRecordingSamples());
-                if (s_clip_buffer.sample_count() >= MaxRecordingSamples()) {
+                const size_t wanted =
+                    std::min(read_count, MaxRecordingSamples() - s_captured_samples);
+                const size_t accepted = s_pending.Push(samples.data(), wanted);
+                s_captured_samples += accepted;
+                s_dropped_samples += wanted - accepted;
+                wake_writer = s_pending.size() >= kWriteBatchSamples;
+                if (s_captured_samples >= MaxRecordingSamples()) {
                     s_recording = false;
                     s_capture_armed = false;
                     s_stop_reason = StopReason::kMaxDuration;
-                    s_last_clip =
-                        s_clip_buffer.Finalize(kSampleRateHz);
-                    s_has_clip = s_last_clip && !s_last_clip->empty();
+                    s_take_state = TakeState::kFinishing;
                     reached_max = true;
                 }
             }
@@ -467,16 +432,136 @@ void CaptureTask(void*)
 
         if (reached_max) {
             s_codec->EnableInput(false);
-            Notify();
         }
+        if (wake_writer || reached_max) {
+            WakeWriter();
+        }
+    }
+}
+
+// Moves pending audio to SD, and closes out the take when it ends. Returns when there is
+// nothing to do until the next wake.
+void ServiceTake(PsramVector<int16_t>& batch, size_t* written_samples)
+{
+    while (true) {
+        TakeState state = TakeState::kNone;
+        std::string path;
+        size_t count = 0;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            state = s_take_state;
+            path = s_take_path;
+            if (state == TakeState::kNone ||
+                (state == TakeState::kStreaming && s_pending.size() < kWriteBatchSamples)) {
+                return;
+            }
+            if (state != TakeState::kCanceling) {
+                count = s_pending.Pop(batch.data(), batch.size());
+            }
+        }
+
+        if (state == TakeState::kCanceling) {
+            DeleteTakeFile(path);
+            *written_samples = 0;
+            std::lock_guard<std::mutex> lock(s_mutex);
+            s_pending.Clear();
+            s_take_state = TakeState::kNone;
+            return;
+        }
+
+        if (count > 0) {
+            AppendContext append = {
+                .path = path.c_str(),
+                .samples = batch.data(),
+                .sample_count = count,
+                .samples_before = *written_samples,
+            };
+            const esp_err_t err = storage_service::RunStreamIo(AppendToTake, &append);
+            if (err == ESP_OK) {
+                *written_samples += count;
+                continue;
+            }
+
+            // Whatever reached the card stays there; it is a valid WAV up to this point.
+            ESP_LOGE(kTag, "SD write failed after %u samples: %s",
+                     static_cast<unsigned>(*written_samples), esp_err_to_name(err));
+            *written_samples = 0;
+            {
+                std::lock_guard<std::mutex> lock(s_mutex);
+                s_recording = false;
+                s_capture_armed = false;
+                s_stop_reason = StopReason::kError;
+                s_pending.Clear();
+                s_take_state = TakeState::kNone;
+            }
+            s_codec->EnableInput(false);
+            Notify();
+            return;
+        }
+
+        // Finishing, and everything captured is on the card.
+        RecordedClipPtr clip;
+        if (*written_samples > 0) {
+            clip = std::make_shared<RecordedClip>(kSampleRateHz, *written_samples, path,
+                                                  RecordedClip::FileOwnership::kTemporary);
+        }
+        *written_samples = 0;
+        size_t dropped = 0;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            // Canceled while the last batch was being written: loop round to delete the file.
+            // The clip must not also delete it, but doing so twice is harmless.
+            if (s_take_state == TakeState::kCanceling) {
+                continue;
+            }
+            dropped = s_dropped_samples;
+            s_last_clip = clip;
+            s_has_clip = clip != nullptr;
+            s_take_state = TakeState::kNone;
+        }
+        if (dropped > 0) {
+            ESP_LOGW(kTag, "SD card could not keep up: %u samples lost",
+                     static_cast<unsigned>(dropped));
+        }
+        ESP_LOGI(kTag, "Take on SD: path=%s duration_ms=%u", path.c_str(),
+                 clip ? static_cast<unsigned>(clip->duration_ms()) : 0U);
+        Notify();
+        return;
+    }
+}
+
+void WriterTask(void*)
+{
+    PsramVector<int16_t> batch(kWriteBatchSamples, 0);
+    size_t written_samples = 0;
+    while (true) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        ServiceTake(batch, &written_samples);
     }
 }
 
 }  // namespace
 
-RecordedClip::RecordedClip(uint32_t sample_rate_hz, size_t sample_count, ChunkList chunks)
-    : sample_rate_hz_(sample_rate_hz), sample_count_(sample_count), chunks_(std::move(chunks))
+RecordedClip::RecordedClip(uint32_t sample_rate_hz, size_t sample_count, std::string path,
+                           FileOwnership ownership)
+    : sample_rate_hz_(sample_rate_hz),
+      sample_count_(sample_count),
+      path_(std::move(path)),
+      ownership_(ownership)
 {
+}
+
+RecordedClip::~RecordedClip()
+{
+    if (ownership_ == FileOwnership::kTemporary) {
+        DeleteTakeFile(path_);
+    }
+}
+
+void RecordedClip::MarkPersistent(std::string path)
+{
+    path_ = std::move(path);
+    ownership_ = FileOwnership::kPersistent;
 }
 
 uint32_t RecordedClip::duration_ms() const
@@ -488,17 +573,34 @@ uint32_t RecordedClip::duration_ms() const
                                  sample_rate_hz_);
 }
 
-void RecordedClip::ForEachChunk(
-    const std::function<void(const int16_t*, size_t)>& visitor) const
+bool RecordedClip::ForEachChunk(
+    const std::function<bool(const int16_t*, size_t)>& visitor) const
 {
     if (!visitor) {
-        return;
+        return false;
     }
-    for (const auto& chunk : chunks_) {
-        if (!chunk.empty()) {
-            visitor(chunk.data(), chunk.size());
+    // The card is only locked during each read, not while the visitor runs, so uploading a long
+    // clip does not keep the rest of the app off the card.
+    PsramVector<int16_t> batch(std::min(sample_count_, kReadBatchSamples), 0);
+    for (size_t done = 0; done < sample_count_;) {
+        const size_t count = std::min(sample_count_ - done, batch.size());
+        ReadContext read = {
+            .path = path_.c_str(),
+            .samples = batch.data(),
+            .sample_count = count,
+            .first_sample = done,
+        };
+        if (storage_service::RunStreamIo(ReadFromClip, &read) != ESP_OK) {
+            ESP_LOGW(kTag, "Read clip failed: %s at sample %u", path_.c_str(),
+                     static_cast<unsigned>(done));
+            return false;
         }
+        if (!visitor(batch.data(), count)) {
+            return false;
+        }
+        done += count;
     }
+    return true;
 }
 
 esp_err_t Init()
@@ -519,14 +621,12 @@ esp_err_t Init()
 
     {
         std::lock_guard<std::mutex> lock(s_mutex);
-        s_preroll_buffer.Reset(PrerollCapacitySamples());
-        s_clip_buffer.Clear();
+        s_pending.Reset(kPendingCapacitySamples);
+        s_take_state = TakeState::kNone;
         s_last_clip.reset();
         s_has_clip = false;
         s_capture_armed = false;
         s_recording = false;
-        s_saving = false;
-        s_exporting = false;
         s_stop_reason = StopReason::kNone;
         s_capture_preview = false;
         s_initialized = true;
@@ -544,6 +644,19 @@ esp_err_t Init()
         if (timer_err != ESP_OK) {
             s_preview_timer = nullptr;
             ESP_LOGW(kTag, "Mic preview timer create failed: %s", esp_err_to_name(timer_err));
+        }
+    }
+
+    if (s_writer_task == nullptr) {
+        const BaseType_t created = xTaskCreatePinnedToCore(
+            WriterTask, "record_writer", kWriterTaskStackWords, nullptr,
+            followup_task_config::kPriorityRecordWriter, &s_writer_task,
+            followup_task_config::kAppCore);
+        if (created != pdPASS) {
+            s_writer_task = nullptr;
+            std::lock_guard<std::mutex> lock(s_mutex);
+            s_initialized = false;
+            return ESP_ERR_NO_MEM;
         }
     }
 
@@ -565,9 +678,8 @@ esp_err_t Init()
     }
 
     ESP_LOGI(kTag,
-             "Recording service initialized: sample_rate=%lu preroll=%lums max=%lums",
+             "Recording service initialized: sample_rate=%lu max=%lums",
              static_cast<unsigned long>(kSampleRateHz),
-             static_cast<unsigned long>(kPrerollMs),
              static_cast<unsigned long>(kMaxRecordingMs));
     Notify();
     return ESP_OK;
@@ -599,22 +711,24 @@ esp_err_t Arm()
         return err;
     }
 
-    s_codec->EnableInput(true);
-
+    // Released outside the lock: dropping an unsaved clip deletes its file.
+    RecordedClipPtr previous_clip;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
+        if (s_take_state != TakeState::kNone) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        previous_clip = std::move(s_last_clip);
+        s_last_clip = nullptr;
+        s_has_clip = false;
         s_capture_armed = true;
         s_recording = false;
         s_capture_preview = false;
-        s_saving = false;
-        s_exporting = false;
         s_stop_reason = StopReason::kNone;
         s_input_level_percent = 0;
-        s_preroll_buffer.Clear();
-        s_clip_buffer.Clear();
-        s_last_clip.reset();
-        s_has_clip = false;
+        s_captured_samples = 0;
     }
+    s_codec->EnableInput(true);
 
     // Arm the mic-preview lead: if POWER is still held past the tap window, the
     // mic lights before recording engages (see kMicPreviewArmDelayUs).
@@ -628,28 +742,34 @@ esp_err_t Arm()
     return ESP_OK;
 }
 
-esp_err_t Start(StartMode mode)
+esp_err_t Start()
 {
+    if (!storage_service::IsMounted()) {
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    char name[40] = {};
+    std::snprintf(name, sizeof(name), "/take_%08lx.wav",
+                  static_cast<unsigned long>(esp_random()));
     {
         std::lock_guard<std::mutex> lock(s_mutex);
-        if (!s_initialized || !s_capture_armed || s_recording) {
+        if (!s_initialized || !s_capture_armed || s_recording ||
+            s_take_state != TakeState::kNone) {
             return ESP_ERR_INVALID_STATE;
         }
 
-        s_clip_buffer.Clear();
-        if (mode == StartMode::kIncludePreroll) {
-            s_preroll_buffer.ForEachOrdered([](const int16_t* samples, size_t sample_count) {
-                s_clip_buffer.Append(samples, sample_count, MaxRecordingSamples());
-            });
-        }
+        s_take_path = std::string(storage_service::MountPoint()) + "/" + kTakeDirectory + name;
+        s_pending.Clear();
+        s_captured_samples = 0;
+        s_dropped_samples = 0;
+        s_take_state = TakeState::kStreaming;
         s_recording = true;
         s_capture_preview = false;
         s_stop_reason = StopReason::kNone;
     }
 
     StopPreviewTimer();
-    ESP_LOGI(kTag, "Recording started: mode=%s",
-             mode == StartMode::kIncludePreroll ? "include_preroll" : "fresh");
+    ESP_LOGI(kTag, "Recording started");
     Notify();
     return ESP_OK;
 }
@@ -669,8 +789,7 @@ esp_err_t Finish()
         s_capture_preview = false;
         s_stop_reason = StopReason::kFinished;
         if (had_recording) {
-            s_last_clip = s_clip_buffer.Finalize(kSampleRateHz);
-            s_has_clip = s_last_clip && !s_last_clip->empty();
+            s_take_state = TakeState::kFinishing;
         }
     }
 
@@ -680,11 +799,16 @@ esp_err_t Finish()
     }
     ESP_LOGI(kTag, "Recording finished: had_recording=%d", had_recording ? 1 : 0);
     Notify();
+    // Woken only after the event above, so listeners see "saving" before "clip ready".
+    if (had_recording) {
+        WakeWriter();
+    }
     return ESP_OK;
 }
 
 esp_err_t Cancel()
 {
+    RecordedClipPtr previous_clip;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         if (!s_initialized) {
@@ -693,15 +817,17 @@ esp_err_t Cancel()
         s_capture_armed = false;
         s_recording = false;
         s_capture_preview = false;
-        s_saving = false;
-        s_exporting = false;
         s_stop_reason = StopReason::kCanceled;
-        s_preroll_buffer.Clear();
-        s_clip_buffer.Clear();
-        s_last_clip.reset();
+        if (s_take_state != TakeState::kNone) {
+            s_take_state = TakeState::kCanceling;
+        }
+        previous_clip = std::move(s_last_clip);
+        s_last_clip = nullptr;
         s_has_clip = false;
+        s_captured_samples = 0;
     }
 
+    WakeWriter();
     StopPreviewTimer();
     if (s_codec != nullptr) {
         s_codec->EnableInput(false);
@@ -713,17 +839,19 @@ esp_err_t Cancel()
 
 void DiscardClip()
 {
+    RecordedClipPtr previous_clip;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
-        s_last_clip.reset();
+        previous_clip = std::move(s_last_clip);
+        s_last_clip = nullptr;
         s_has_clip = false;
-        s_saving = false;
-        s_exporting = false;
         s_capture_preview = false;
+        s_captured_samples = 0;
         if (!s_capture_armed && !s_recording) {
             s_stop_reason = StopReason::kNone;
         }
     }
+    previous_clip.reset();
     StopPreviewTimer();
     Notify();
 }
@@ -732,58 +860,6 @@ RecordedClipPtr GetRecordedClip()
 {
     std::lock_guard<std::mutex> lock(s_mutex);
     return s_last_clip;
-}
-
-esp_err_t SaveLastClipWav(const char* path)
-{
-    if (path == nullptr) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    RecordedClipPtr clip = GetRecordedClip();
-    if (!clip || clip->empty()) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    SaveExportGuard save_export_guard;
-    if (PathUsesStorageMount(path)) {
-        SaveClipContext context = {};
-        context.clip = clip;
-        context.path = path;
-        return storage_service::RunWithMountedFilesystem(SaveClipViaMountedFilesystem, &context);
-    }
-
-    return WriteClipToPath(*clip, path);
-}
-
-esp_err_t RecordDebugClipToWav(const char* path, uint32_t lead_in_ms, uint32_t record_ms)
-{
-    esp_err_t err = Arm();
-    if (err != ESP_OK) {
-        ESP_LOGW(kTag, "Debug clip arm failed: %s", esp_err_to_name(err));
-        return err;
-    }
-
-    ESP_LOGI(kTag, "Collecting preroll for %lums", static_cast<unsigned long>(lead_in_ms));
-    vTaskDelay(pdMS_TO_TICKS(lead_in_ms));
-
-    err = Start(StartMode::kIncludePreroll);
-    if (err != ESP_OK) {
-        ESP_LOGW(kTag, "Debug clip start failed: %s", esp_err_to_name(err));
-        Cancel();
-        return err;
-    }
-
-    ESP_LOGI(kTag, "Recording debug clip for %lums", static_cast<unsigned long>(record_ms));
-    vTaskDelay(pdMS_TO_TICKS(record_ms));
-
-    err = Finish();
-    if (err != ESP_OK) {
-        ESP_LOGW(kTag, "Debug clip finish failed: %s", esp_err_to_name(err));
-        return err;
-    }
-
-    return SaveLastClipWav(path);
 }
 
 void LogDebugStatus()

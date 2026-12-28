@@ -14,6 +14,9 @@ inline constexpr BaseType_t kAppCore = 1;
 #endif
 
 inline constexpr UBaseType_t kPriorityRecordCapture = 5;
+// Moves captured audio to SD. Below capture so a slow card never delays the microphone, above
+// the background workers so they cannot starve it.
+inline constexpr UBaseType_t kPriorityRecordWriter = 3;
 inline constexpr UBaseType_t kPriorityTouch = 5;
 // Captive-portal DNS responder (AP setup mode). High priority so a client device's
 // captive-portal detection probe gets answered promptly instead of timing out.

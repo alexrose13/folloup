@@ -7,6 +7,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "esp_err.h"
@@ -27,11 +28,6 @@ enum class StopReason : uint8_t {
     kCanceled,
     kMaxDuration,
     kError,
-};
-
-enum class StartMode : uint8_t {
-    kIncludePreroll = 0,
-    kFresh,
 };
 
 struct UiState {
@@ -106,12 +102,23 @@ public:
 template <typename T>
 using PsramVector = std::vector<T, PsramAllocator<T>>;
 
+// A mono PCM16 WAV on the SD card. Samples are read from the card on demand and never held in
+// RAM as a whole, so a clip's length is not bounded by PSRAM.
 class RecordedClip {
 public:
-    using Chunk = PsramVector<int16_t>;
-    using ChunkList = std::vector<Chunk>;
+    enum class FileOwnership : uint8_t {
+        // An unsaved take: the file is deleted when the last reference goes away.
+        kTemporary = 0,
+        // An archived recording: the file outlives the clip.
+        kPersistent,
+    };
 
-    RecordedClip(uint32_t sample_rate_hz, size_t sample_count, ChunkList chunks);
+    RecordedClip(uint32_t sample_rate_hz, size_t sample_count, std::string path,
+                 FileOwnership ownership);
+    ~RecordedClip();
+
+    RecordedClip(const RecordedClip&) = delete;
+    RecordedClip& operator=(const RecordedClip&) = delete;
 
     uint32_t sample_rate_hz() const { return sample_rate_hz_; }
     size_t sample_count() const { return sample_count_; }
@@ -119,13 +126,20 @@ public:
     size_t wav_byte_count() const { return pcm16_byte_count() + 44; }
     bool empty() const { return sample_count_ == 0; }
     uint32_t duration_ms() const;
+    const std::string& path() const { return path_; }
 
-    void ForEachChunk(const std::function<void(const int16_t*, size_t)>& visitor) const;
+    // Records that the file now lives at `path` and must be kept.
+    void MarkPersistent(std::string path);
+
+    // Reads the clip from SD in order. The visitor returns false to stop early. Returns true
+    // only if every sample was delivered.
+    bool ForEachChunk(const std::function<bool(const int16_t*, size_t)>& visitor) const;
 
 private:
     uint32_t sample_rate_hz_ = 0;
     size_t sample_count_ = 0;
-    ChunkList chunks_;
+    std::string path_;
+    FileOwnership ownership_ = FileOwnership::kTemporary;
 };
 
 using RecordedClipPtr = std::shared_ptr<RecordedClip>;
@@ -137,15 +151,16 @@ void SetEventHandler(EventHandler handler, void* context);
 UiState GetUiState();
 
 esp_err_t Arm();
-esp_err_t Start(StartMode mode = StartMode::kIncludePreroll);
+// Starts streaming to a temporary WAV on SD. Returns ESP_ERR_NOT_FOUND when no card is mounted.
+esp_err_t Start();
+// Stops capture. The last audio is flushed on the writer task, so the clip is announced by a
+// kClipReady event shortly after this returns (UiState::saving is true until then). If the card
+// failed, the event is kIdle with StopReason::kError instead.
 esp_err_t Finish();
 esp_err_t Cancel();
 void DiscardClip();
 RecordedClipPtr GetRecordedClip();
 
-esp_err_t SaveLastClipWav(const char* path);
-esp_err_t RecordDebugClipToWav(const char* path, uint32_t lead_in_ms = 1000,
-                               uint32_t record_ms = 2500);
 void LogDebugStatus();
 
 }  // namespace recording_service

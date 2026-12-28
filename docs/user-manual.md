@@ -85,14 +85,11 @@ This is the core interaction:
 
 1. **Press and hold the Record button.** You'll hear a start cue.
    Recording actually begins fractionally before the cue finishes, so
-   your first word isn't cut off — and Folloup even keeps a rolling
-   one-second buffer while the button is held, so a beat of audio right
-   before you "properly" started holding it is still caught.
-2. **Speak.** Recordings are capped at **10 seconds** — Folloup is built
-   for quick captures, not long dictation. If you keep holding past 10
-   seconds, it stops automatically.
-3. **Release the Record button.** You'll hear a stop cue, and Folloup
-   immediately plays your recording back to you.
+   your first word isn't cut off. If there's no SD card, recording won't
+   start.
+2. **Speak.** The recording is written to the SD card while you talk. It
+   stops by itself after **10 minutes**.
+3. **Release the Record button.** You'll hear a stop cue.
 4. **Choose a tag**, from a menu with five options:
    - **Note** — a general thought.
    - **Task** — something to do. (This is what shows up on the **Todos**
@@ -103,16 +100,16 @@ This is the core interaction:
      you said, distills it into a short name, and adds it as a new
      [topic](#topics) (e.g. hold Record, say "kitchen renovation," pick
      Topic — that project name now exists as a topic you can tag other
-     entries with). Nothing is saved to the SD card for this option,
-     same as Discard below.
-   - **Discard** — throws the recording away. Nothing is saved to the SD
-     card if you pick this — that's exactly why the review-then-tag order
-     exists: you get to hear it back before deciding.
+     entries with). The recording is deleted from the SD card
+     afterward.
+   - **Discard** — throws the recording away. The file is
+     deleted from the SD card.
 5. If you tagged it Note, Task, or Idea, and Folloup has WiFi and a
    Gemini key configured, it transcribes the recording in the
    background — you'll see a brief "Transcribing recording..." message,
-   then either a transcript being saved or a note that transcription
-   failed. Topic and Discard skip this: Topic transcribes immediately to
+   then the transcript opens by itself, or you see a note that
+   transcription failed. From there you can press **Play** if you want to
+   hear the recording. Topic and Discard skip this: Topic transcribes immediately to
    produce its name (see above), and Discard has nothing to transcribe.
 
 **If you're offline when you record**, the clip still saves to the SD
@@ -370,10 +367,12 @@ percentage and a charging indicator while power is connected.
 
 ## Tips and things that surprise people
 
-- **Recordings are short on purpose** — 10 seconds max. Think "quick
-  capture," not dictation.
-- **Discard really discards** — nothing touches the SD card until you
-  pick a tag other than Discard.
+- **Recordings stop at 10 minutes**, and you have to hold the button for
+  the whole recording.
+- **Discard really discards** — the file is deleted from the SD card, not
+  moved to the trash folder.
+- **A `take_….wav` file in the card's `recordings` folder** is a recording
+  that was never tagged, for example because the power went out.
 - **"Task" is what "Todos" means** — if you're looking for the tag that
   puts something on your Todos list, it's called Task in the tagging
   menu.

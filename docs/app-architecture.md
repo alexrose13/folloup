@@ -48,7 +48,7 @@ onboarding, and a set of feature pages plus overlays) built on:
 - A `feedback_service` component that owns app-facing interaction feedback
   policy and maps app events onto sound cues.
 - A `playback_service` component that streams a clip to the codec, either from a
-  WAV file on SD or straight from the PSRAM chunks `recording_service` holds.
+  WAV file on SD.
 - A `design_tokens` component that owns shared product UI constants such as
   spacing, colors, typography roles, and component sizing.
 - An `epaper_ui` component that owns the reusable e-paper presentation
@@ -68,10 +68,9 @@ onboarding, and a set of feature pages plus overlays) built on:
 - A `gemini_service` component that owns Gemini API key settings precedence,
   backend HTTP routes, and Gemini authentication readiness state.
 - A `recording_service` component that owns voice-input recording state,
-  pre-roll buffering, PSRAM-backed clips, input-level tracking, and WAV export
-  to MicroSD.
+  streaming capture to a WAV on MicroSD, and input-level tracking.
 - A `recording_session_service` component that owns the press/hold recording
-  flow, the start/stop sound cues, the review playback of the take, tag
+  flow, the start/stop sound cues, tag
   selection, and save/transcription orchestration.
 - A `recording_archive_service` component that owns the SD recording index
   (listing, metadata, follow-up flags) surfaced by the Notes/Todos/Follow-up
@@ -733,7 +732,7 @@ timezone selection plus NTP.
 cue to the tag menu. The phase machine is:
 
 ```text
-kIdle -> kArmed -> kStartCue -> kRecording -> kStopCue -> kPlayingBack
+kIdle -> kArmed -> kStartCue -> kRecording -> kSaving -> kStopCue
       -> kAwaitingTagSelection -> kSaving -> kTranscribing -> kComplete
 ```
 
@@ -746,27 +745,32 @@ kIdle -> kArmed -> kStartCue -> kRecording -> kStopCue -> kPlayingBack
   while still in `kStartCue`, the finish is deferred rather than dropped
   (`s_finish_pending_after_start_cue`); without that, a hold barely longer than
   the cue would never stop.
-- **kStopCue** — release finishes capture and plays the stop cue
-  (`SoundCue::kInterrupt`). Playback waits for the cue to complete rather than
-  overlapping it, since both share the one codec output.
-- **kPlayingBack** — the take is replayed to the user from the PSRAM chunks, via
-  `playback_service::PlayClip`, on a short-lived worker task. Playback blocks for
-  the length of the clip, so it cannot run on the cue-callback task.
-- **kAwaitingTagSelection** — the tag menu opens. **The clip is still only in
-  PSRAM at this point.** That is the reason playback comes first: the user hears
-  the take, and the menu's `Discard` option throws away a bad one without it ever
-  reaching the SD card. Saving happens in `kSaving`, after a tag is chosen.
+- **kSaving** — release finishes capture. The writer task flushes the last audio to
+  SD, then announces the clip.
+- **kStopCue** — plays the stop cue (`SoundCue::kInterrupt`).
+- **kAwaitingTagSelection** — the tag menu opens. **The take is already on SD, as
+  a temporary `recordings/take_*.wav`, but is not in the archive yet.** Choosing
+  Note, Task or Idea renames it into the archive (`kSaving` again) and writes its
+  metadata; `Discard` and `Topic` delete it. The archive scan only looks at
+  `.json` sidecars, so an untagged take never shows up as a recording.
 
-Every route out of `kStopCue` converges on `AdvanceToTagSelection` — playback
-finished, playback could not start, or the stop cue itself failed — so a missing
-or broken cue degrades to "no replay" rather than stranding the session.
+Audio streams to the card as it is captured. The WAV header is rewritten with
+every batch, so if power is lost mid-take the file is still playable up to about
+the last half second. Takes the card fails on, or that cannot be saved, are left on
+the card rather than deleted.
+
+Every route out of `kStopCue` converges on `AdvanceToTagSelection`, so a missing
+or broken cue does not strand the session.
+
+When the transcript is saved, `app_shell` opens the Details page for the new
+recording, unless the device is locked or asleep or something else has the input.
 
 Cue callbacks carry a token that is bumped on every queued cue and on
 `ResetToIdleLocked`, so a result arriving after a cancel is dropped instead of
 driving a stale transition.
 
-Auto-sleep is blocked while `playback_service::IsPlaying()`, since neither the
-replay nor the Details page's play action touches recording state and the
+Auto-sleep is blocked while `playback_service::IsPlaying()`, since the
+Details page's play action does not touch recording state and the
 inactivity timer would otherwise keep counting through the clip.
 
 ## Task Mapping
@@ -786,7 +790,8 @@ On single-core builds, the shared task config maps the app core back to CPU0.
 
 | Task | Owner | Priority | Core | Responsibility |
 | --- | --- | ---: | --- | --- |
-| `record_capture` | `recording_service` | 5 | CPU1 | Timing-sensitive microphone capture, pre-roll, and clip buffering. |
+| `record_capture` | `recording_service` | 5 | CPU1 | Timing-sensitive microphone capture into the pending-audio FIFO. |
+| `record_writer` | `recording_service` | 3 | CPU1 | Drains the FIFO to the take's WAV on SD and delivers the clip-ready event. Below capture so a slow card never delays the microphone. |
 | `captive_dns` | `wifi_service` | 5 | CPU1 | AP-mode captive-portal DNS responder; high priority so a client device's captive-portal probe gets answered promptly. |
 | `axp2101_irq` | `axp2101` | 2 | CPU1 | PMIC interrupt servicing, including power-key short/long press. |
 | `app_sleep` | `device_sleep_runtime` | 4 | CPU1 | Display sleep, light-sleep entry/exit, and wake recovery actions. |
@@ -796,7 +801,6 @@ On single-core builds, the shared task config maps the app core back to CPU0.
 | `wifi_callbacks` | `wifi_service` | 3 | CPU0 | App-facing Wi-Fi event delivery outside ESP event callbacks. |
 | `storage_service` | `storage_service` | 2 | CPU1 | Long-running SD operations such as format. |
 | `timezone_sync` | `timezone_service` | 2 | CPU0 | SNTP sync, system-time update, and RTC writeback. |
-| `clip_playback` | `recording_session_service` | 2 | CPU1 | Short-lived worker that replays a just-recorded clip. |
 | `transcribe_retry` | `transcription_retry_service` | 2 | CPU1 | One-shot batch retry of offline-queued transcriptions. Runs on its own task rather than `gemini_service`'s shared worker: it blocks waiting on a transcription result that is itself queued onto that same worker, which would otherwise never get a turn to run. |
 
 The mapping intentionally keeps long-running SD work below input and audio
@@ -1208,31 +1212,26 @@ no task ownership, no state beyond "am I playing".
 Current scope:
 
 - `PlayFile(path)` streams a 16 kHz mono 16-bit PCM WAV from SD
-- `PlayClip(clip)` streams the PSRAM chunks `recording_service` already holds,
-  with no SD round-trip
 - `IsPlaying()` / `Stop()` for callers that need to interrupt
 
-Both entry points block for the length of the clip, so callers run them on a
-short-lived worker task. `PlayClip` exists for the review step after recording:
-at that point the take has deliberately not been written to SD yet, so a clip the
-user discards never touches the card.
+`PlayFile` blocks for the length of the clip, so callers run it on a short-lived
+worker task.
 
 ### `components/recording_service`
 
 This is the app-facing voice-input recording layer. It composes the `audio_hal`
-codec capture side with app policy for pre-roll, recording state, clip
+codec capture side with app policy for recording state, clip
 ownership, input-level telemetry, and WAV file output.
 
 Current scope:
 
 - create a dedicated capture task that reads short PCM chunks from the codec
-- keep a one-second PSRAM-backed pre-roll ring buffer while armed
-- support starting a recording with or without pre-roll
-- store the active clip in PSRAM-backed chunks with a 10-second max duration
+- buffer up to eight seconds in PSRAM so a stalled card does not lose audio
+- stream the take to SD, up to a 10-minute max duration; a `RecordedClip` refers
+  to a WAV on SD and reads it on demand, so length is not bounded by PSRAM
 - track a simple input-level percentage for UI/debug/VAD preparation
 - expose `Arm()`, `Start()`, `Finish()`, `Cancel()`, `DiscardClip()`, and
   `GetRecordedClip()`
-- save the latest clip as a mono 16-bit PCM WAV file on MicroSD
 
 The service does not implement playback. It owns the clip and hands it out via
 `GetRecordedClip()`; `playback_service` is what streams one to the codec. That

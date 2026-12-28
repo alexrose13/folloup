@@ -47,7 +47,9 @@ constexpr int kAuthTimeoutMs = 15000;
 // so a transient race self-heals without ever retrying forever and draining battery on a dead key.
 constexpr int kMaxAuthTransportRetries = 3;
 constexpr uint64_t kAuthRetryDelayUs = 3'000'000;  // 3s: enough margin for the network to settle
-constexpr int kGenerateTimeoutMs = 60000;  // text generation can be slow for large prompts
+// Nothing arrives until the whole answer is ready, and a ten-minute recording is a lot to
+// transcribe.
+constexpr int kGenerateTimeoutMs = 180000;
 // Shared by every Gemini-backed worker job (auth, transcription, summary, offline retry) --
 // see RunOnWorker below. One persistent task sized for the heaviest job (HTTPS/TLS) rather
 // than four separate one-off tasks: internal DRAM on this board is too tight to reserve
@@ -60,12 +62,15 @@ constexpr const char* kUploadUrl =
     "https://generativelanguage.googleapis.com/upload/v1beta/files";
 constexpr const char* kAudioMimeType = "audio/wav";
 constexpr const char* kTranscriptPrompt =
-    "Transcribe the provided Japanese audio and provide a concise summary of the content in English."
-    "Constraints:"
-    "- Output only the English summary text."
-    "- Do not add any suggestions, advice, formatting, follow-up questions, or conversational remarks.";
+    "Transcribe the provided audio verbatim, in the language that is spoken. "
+    "Constraints: "
+    "- Output only the words that are spoken, with normal punctuation and paragraph breaks. "
+    "- Do not translate, summarize, or shorten. "
+    "- Do not add timestamps, speaker labels, formatting, or any remarks of your own.";
 constexpr int kTranscribeTimeoutMs = 30000;
 constexpr size_t kHttpUploadChunkSamples = 2048;
+constexpr int kFileReadyMaxPolls = 30;
+constexpr uint32_t kFileReadyPollMs = 1000;
 
 struct AuthResult {
     bool success = false;
@@ -1144,20 +1149,17 @@ HttpResponse PerformUploadFinalizePcmWav(const std::string& upload_url,
     }
 
     bool write_failed = false;
-    clip.ForEachChunk([&](const int16_t* chunk_data, size_t chunk_size) {
-        if (write_failed || chunk_data == nullptr || chunk_size == 0) {
-            return;
-        }
+    const bool all_sent = clip.ForEachChunk([&](const int16_t* chunk_data, size_t chunk_size) {
         const int bytes_to_write = static_cast<int>(chunk_size * sizeof(int16_t));
         const int written =
             esp_http_client_write(client, reinterpret_cast<const char*>(chunk_data), bytes_to_write);
-        if (written != bytes_to_write) {
-            write_failed = true;
-        }
+        write_failed = written != bytes_to_write;
+        return !write_failed;
     });
-    if (write_failed) {
-        response.error_code = "transport_error";
-        response.error_message = "Failed streaming Gemini audio upload";
+    if (!all_sent) {
+        response.error_code = write_failed ? "transport_error" : "clip_read_failed";
+        response.error_message = write_failed ? "Failed streaming Gemini audio upload"
+                                              : "Failed to read the recording from SD";
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
         return response;
@@ -1176,6 +1178,26 @@ HttpResponse PerformUploadFinalizePcmWav(const std::string& upload_url,
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
     return response;
+}
+
+// A file cannot be used while Gemini is still processing it, which longer audio can need.
+bool WaitForUploadedFile(const std::string& api_key, const std::string& file_name,
+                         std::string state)
+{
+    for (int attempt = 0; state == "PROCESSING" && attempt < kFileReadyMaxPolls; ++attempt) {
+        vTaskDelay(pdMS_TO_TICKS(kFileReadyPollMs));
+        // file_name is "files/<id>", which sits under the same base URL as the models.
+        const HttpResponse http = PerformGeminiModelGet(api_key, file_name);
+        cJSON* root = cJSON_ParseWithLength(http.body.c_str(), http.body.size());
+        const std::string polled = JsonStringField(root, "state");
+        if (root != nullptr) {
+            cJSON_Delete(root);
+        }
+        if (!polled.empty()) {
+            state = polled;
+        }
+    }
+    return state != "PROCESSING" && state != "FAILED";
 }
 
 std::string BuildTranscriptRequestJson(const std::string& file_uri)
@@ -1600,12 +1622,19 @@ TranscriptionResult Transcribe(const recording_service::RecordedClip& clip)
     cJSON* file_root =
         cJSON_ParseWithLength(upload_finalize.body.c_str(), upload_finalize.body.size());
     const std::string file_uri = JsonNestedStringField(file_root, "file", "uri");
+    const std::string file_name = JsonNestedStringField(file_root, "file", "name");
+    const std::string file_state = JsonNestedStringField(file_root, "file", "state");
     if (file_root != nullptr) {
         cJSON_Delete(file_root);
     }
     if (file_uri.empty()) {
         result.error_code = "file_uri_missing";
         result.error_message = "Gemini upload did not return a file URI";
+        return result;
+    }
+    if (!WaitForUploadedFile(api_key, file_name, file_state)) {
+        result.error_code = "file_not_ready";
+        result.error_message = "Gemini did not finish processing the audio";
         return result;
     }
 

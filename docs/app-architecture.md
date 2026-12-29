@@ -334,6 +334,22 @@ z-order keyboard → toast → select modal → card modal → sticky note):
   flips through the follow-up notes (Prev/Next wrap, Close), with a Details-style
   scroll container for each transcript.
 
+### Refresh modes
+
+Navigation, lock/unlock, wake and large-overlay dismissal request
+`RefreshMode::kTransition`. `EpaperPanel::RefreshTransition()` picks the drive:
+
+| Situation | Drive |
+| --- | --- |
+| Normal screen change | One partial update, no flash |
+| 8 or more partials since the last clean | `RefreshQuickClean()`: inverse of the new frame, then the new frame, both with the partial waveform (one flash) |
+| 10 quick cleans since the last full refresh | Full waveform |
+
+Partials that stay on one screen (scrolling, focus moves) never flash until a
+hard ceiling of 20, which triggers a quick clean. `RefreshMode::kFull` is the
+slow, many-flash waveform and is reserved for boot, shutdown, light-sleep entry
+and the Wi-Fi page's manual refresh.
+
 ### Overlay refresh suppression
 
 All page, status-bar, footer, and overlay repaints flow through
@@ -898,8 +914,10 @@ Current auto-sleep behavior:
 - The wake-causing power-button events are consumed as wake-only after light
   sleep, so they do not trigger normal power-button behavior or leave
   `shutdown_pending` set as an auto-sleep blocker.
-- After light-sleep wake, the display is restored to a blank screen with a
-  forced full refresh.
+- Light-sleep entry runs one full-waveform refresh if anything was drawn with the
+  partial waveform since the last one. Waking from display or light sleep is a
+  normal screen transition: the glass keeps its image, so the panel only needs its
+  registers restored before a partial update.
 - Inactivity is blocked while recording is active, armed, saving, or exporting;
   while a clip is playing back;
   while shutdown is pending; while an e-paper refresh is active; during
@@ -1318,7 +1336,7 @@ Current scope:
 - render the current active screen (the dashboard home, onboarding, any feature
   page, or the lock screen) together with the appropriate UI chrome
 - enter panel sleep without a special transitional text screen
-- restore the current screen with a forced full refresh after display wake or
+- restore the current screen with a transition refresh after display wake or
   light-sleep recovery
 - log panel refresh metrics and expose refresh-in-progress state for
   auto-sleep blocking
@@ -1375,19 +1393,11 @@ Current refresh categories are:
   and the differential waveform moves only the changed pixels — there is no
   windowed/region variant because the panel cannot drive a sub-window (see the driver
   note above)
-- full base refresh: used for explicit full refresh requests, wake recovery, the
-  ghost-clear flush (see below), and other panel-reset cases
-
-Ghost-clear flush: `EpaperPanel::NeedsGhostingFlush()` turns true after 8
-consecutive whole-screen partial refreshes (contrast on unchanged pixels fades
-with each one), but doesn't force anything by itself. `display_service::DisplayTask`
-polls its command queue with a short timeout (`kGhostingFlushIdleMs`, 500ms)
-once a flush is pending; a gap that long with no new command means input has
-paused, and that's when the deferred full refresh actually runs — invisible to
-active navigation (arrowing through a long list no longer triggers a flash
-mid-interaction). A hard ceiling (`kHardPartialRefreshCeiling`, 20) still
-forces the flush inline in the panel driver if input never pauses long enough,
-so ghosting can't grow unbounded under continuous input.
+- transition refresh: used for navigation, lock/unlock, wake and large-overlay
+  dismissal. Flash-free until the ghosting budget is spent, then a single-flash clean
+  (see "Refresh modes")
+- full base refresh: used for boot, shutdown, light-sleep entry and explicit full
+  refresh requests
 
 The current focus path is:
 

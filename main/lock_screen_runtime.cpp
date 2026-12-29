@@ -265,7 +265,11 @@ esp_err_t ShowImpl(bool for_shutdown)
     // has genuinely landed (the previous async SetCurrentScreen path raced ForceDisplaySleep's
     // own async dispatch through a completely separate queue/task, with no ordering guarantee
     // between the two).
-    const esp_err_t err = display_service::WakeDisplayToScreen(display_service::ScreenId::kLockScreen);
+    // A shutdown image can stay on the glass for days, so it gets the full waveform.
+    const esp_err_t err = display_service::WakeDisplayToScreen(
+        display_service::ScreenId::kLockScreen,
+        for_shutdown ? display_service::RefreshMode::kFull
+                     : display_service::RefreshMode::kTransition);
     if (err != ESP_OK) {
         std::lock_guard<std::mutex> lock(s_mutex);
         s_active = already_active;
@@ -309,11 +313,11 @@ esp_err_t HideImpl(bool waking)
     // Waking directly to the restore screen must go through WakeDisplayToScreen, not
     // SetCurrentScreen: the panel is still asleep at this point, and SetCurrentScreen's
     // change would just queue behind the separate wake call with no ordering guarantee
-    // between the two, risking a redundant full refresh of the lock screen first.
+    // between the two, risking a redundant refresh of the lock screen first.
     const esp_err_t err =
         waking ? display_service::WakeDisplayToScreen(restore_screen)
               : display_service::SetCurrentScreen(restore_screen,
-                                                   display_service::RefreshMode::kFull,
+                                                   display_service::RefreshMode::kTransition,
                                                    "lock_screen_hide");
     if (err != ESP_OK) {
         std::lock_guard<std::mutex> lock(s_mutex);

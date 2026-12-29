@@ -12,13 +12,15 @@ namespace {
 
 constexpr const char* kTag = "Ssd1677";
 // Consecutive differential updates before the contrast fade becomes visible enough to
-// need a full re-drive. Soft budget only: NeedsGhostingFlush() turns true once it's hit,
-// but callers (display_service) decide when to act on it rather than this driver forcing
-// a flush inline on whichever partial refresh call happens to reach this count.
+// need every pixel re-driven. Soft budget only: once it is hit, the next RefreshTransition()
+// does the clean, so the flash lands on a screen change rather than mid-navigation or while
+// the user is reading.
 constexpr int kMaxPartialRefreshesBeforeFlush = 8;
-// Hard backstop, enforced inline here regardless of what any caller does with
-// NeedsGhostingFlush(): bounds how far ghosting can grow under continuous, gapless input.
+// Hard backstop, enforced inline by RefreshPartialFullScreen(): bounds how far ghosting can grow under continuous, gapless input.
 constexpr int kHardPartialRefreshCeiling = kMaxPartialRefreshesBeforeFlush * 5 / 2;
+// The single-flash clean is gentler than the mode-1 waveform, so the latter still has to run
+// now and then. Light-sleep entry normally gets there first (see display_service).
+constexpr int kMaxQuickCleansBeforeFull = 10;
 // Display Update Control 2 (0x22) sequences, matching the `followup` esp-epaper driver
 // that is proven on this panel: 0xF7 drives the mode-1 full waveform, 0xFF the mode-2
 // differential waveform used for partials.
@@ -235,6 +237,7 @@ esp_err_t EpaperPanel::RefreshFastBase()
 esp_err_t EpaperPanel::RefreshFullBaseInternal(bool fast)
 {
     ResetMetrics();
+    glass_image_known_ = false;
     ESP_RETURN_ON_ERROR(InitFull(fast), kTag, "full init failed");
     ESP_RETURN_ON_ERROR(DisplayFullBase(), kTag, "full base image write failed");
     // Both RAM planes were written, so the panel's old/new comparison is seeded either
@@ -243,29 +246,30 @@ esp_err_t EpaperPanel::RefreshFullBaseInternal(bool fast)
                         kTag, "full base display update failed");
     CopyFramebufferToPrevious();
     base_image_initialized_ = true;
+    glass_image_known_ = true;
     wake_refresh_pending_ = false;
     partial_refresh_count_ = 0;
+    quick_clean_count_ = 0;
     state_ = EpaperPanelState::kActive;
     return ESP_OK;
 }
 
-esp_err_t EpaperPanel::RefreshPartialFullScreen()
+esp_err_t EpaperPanel::ResumeFromSleep()
 {
-    // A differential update only drives pixels where 0x24 != 0x26, so everything that did
-    // not change gets no drive at all and its contrast decays -- the screen goes visibly
-    // lighter across a run of partials. Periodically re-drive every pixel to restore it.
-    // Use the mode-1 full waveform, not the fast one: fast flashes but settles at lower
-    // contrast on this panel, so it cannot be used to restore a faded screen.
-    // Only the hard ceiling forces the flush inline here -- the soft budget
-    // (kMaxPartialRefreshesBeforeFlush, surfaced via NeedsGhostingFlush()) is handled by
-    // display_service deferring to the next idle gap instead.
-    if (!CanPartialRefresh(kHardPartialRefreshCeiling)) {
-        return RefreshFullBase();
+    // Deep sleep keeps the image on the glass, and previous_framebuffer_ still holds it, so
+    // the panel only needs its registers back before a differential update. Every partial
+    // rewrites both RAM planes, so nothing depends on what the controller RAM retained.
+    if (state_ != EpaperPanelState::kDeepSleep || !glass_image_known_) {
+        return ESP_OK;
     }
-    if (framebuffer_ == nullptr || previous_framebuffer_ == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
+    ESP_RETURN_ON_ERROR(InitFull(false), kTag, "init after sleep failed");
+    base_image_initialized_ = true;
+    return ESP_OK;
+}
 
+esp_err_t EpaperPanel::DrivePartial(const uint8_t* previous_image, bool invert_previous,
+                                    const uint8_t* current_image, bool invert_current)
+{
     // Whole-screen partial. Windowed/region partial is NOT possible on this SSD1677: the
     // activation drives the WHOLE panel from 0x24, the RAM window registers only scope
     // writes (not the drive), and nothing limits the drive to a window — a windowed 0x24
@@ -281,14 +285,12 @@ esp_err_t EpaperPanel::RefreshPartialFullScreen()
     const uint16_t window_x_end = static_cast<uint16_t>(width_ - 1);
     const uint16_t window_y_start = static_cast<uint16_t>(height_ - 1);
 
-    ResetMetrics();
     ESP_RETURN_ON_ERROR(InitPartial(), kTag, "partial init failed");
 
     // OLD (0x26): rewrite the full glass shadow so untouched regions are not re-energized.
-    // previous_framebuffer_ tracks the glass. InitPartial left the full-panel window/cursor
-    // set, mirroring DisplayFullBase.
+    // InitPartial left the full-panel window/cursor set, mirroring DisplayFullBase.
     ESP_RETURN_ON_ERROR(SendCommand(0x26), kTag, "write partial previous image command failed");
-    ESP_RETURN_ON_ERROR(WriteBytes(previous_framebuffer_, config_.buffer_len),
+    ESP_RETURN_ON_ERROR(WriteBytes(previous_image, config_.buffer_len, invert_previous),
                         kTag, "write partial previous image failed");
 
     // NEW (0x24): rewrite the full frame. The 0x26 write above advanced the RAM address
@@ -297,15 +299,67 @@ esp_err_t EpaperPanel::RefreshPartialFullScreen()
                         kTag, "partial RAM window failed");
     ESP_RETURN_ON_ERROR(SetCursor(0, window_y_start), kTag, "partial RAM cursor failed");
     ESP_RETURN_ON_ERROR(SendCommand(0x24), kTag, "write partial current image command failed");
-    ESP_RETURN_ON_ERROR(WriteBytes(framebuffer_, config_.buffer_len),
+    ESP_RETURN_ON_ERROR(WriteBytes(current_image, config_.buffer_len, invert_current),
                         kTag, "write partial current image failed");
-    ESP_RETURN_ON_ERROR(TurnOnDisplayPart(), kTag, "partial display update failed");
+    return TurnOnDisplayPart();
+}
 
+esp_err_t EpaperPanel::RefreshPartialFullScreen()
+{
+    if (framebuffer_ == nullptr || previous_framebuffer_ == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    ResetMetrics();
+    ESP_RETURN_ON_ERROR(ResumeFromSleep(), kTag, "resume failed");
+
+    // A differential update only drives pixels where 0x24 != 0x26, so everything that did
+    // not change gets no drive at all and its contrast decays -- the screen goes visibly
+    // lighter across a run of partials. RefreshTransition restores it at the next screen
+    // change; this ceiling covers continuous input on a single screen.
+    if (!CanPartialRefresh(kHardPartialRefreshCeiling)) {
+        return RefreshQuickClean();
+    }
+
+    ESP_RETURN_ON_ERROR(DrivePartial(previous_framebuffer_, false, framebuffer_, false),
+                        kTag, "partial display update failed");
     CopyFramebufferToPrevious();
     wake_refresh_pending_ = false;
     ++partial_refresh_count_;
     state_ = EpaperPanelState::kActive;
     return ESP_OK;
+}
+
+esp_err_t EpaperPanel::RefreshQuickClean()
+{
+    if (framebuffer_ == nullptr || previous_framebuffer_ == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    ResetMetrics();
+    ESP_RETURN_ON_ERROR(ResumeFromSleep(), kTag, "resume failed");
+    if (RequiresBaseRefresh() || quick_clean_count_ >= kMaxQuickCleansBeforeFull) {
+        return RefreshFullBase();
+    }
+
+    // Glass -> inverse of the new frame -> new frame. The second drive moves every pixel, so
+    // all of them are re-driven to full contrast. Driving each pixel away and back, rather
+    // than pushing it further the way it already sits, also keeps the drive balanced.
+    glass_image_known_ = false;
+    ESP_RETURN_ON_ERROR(DrivePartial(previous_framebuffer_, false, framebuffer_, true),
+                        kTag, "quick clean inverse drive failed");
+    ESP_RETURN_ON_ERROR(DrivePartial(framebuffer_, true, framebuffer_, false),
+                        kTag, "quick clean image drive failed");
+    CopyFramebufferToPrevious();
+    glass_image_known_ = true;
+    wake_refresh_pending_ = false;
+    partial_refresh_count_ = 0;
+    ++quick_clean_count_;
+    state_ = EpaperPanelState::kActive;
+    return ESP_OK;
+}
+
+esp_err_t EpaperPanel::RefreshTransition()
+{
+    return NeedsGhostingFlush() ? RefreshQuickClean() : RefreshPartialFullScreen();
 }
 
 esp_err_t EpaperPanel::RefreshChangedRegion()
@@ -341,11 +395,16 @@ esp_err_t EpaperPanel::Sleep()
     state_ = EpaperPanelState::kDeepSleep;
     base_image_initialized_ = false;
     wake_refresh_pending_ = false;
-    partial_refresh_count_ = 0;
+    // partial_refresh_count_ carries over: sleeping does not restore faded contrast.
     return ESP_OK;
 }
 
 bool EpaperPanel::NeedsGhostingFlush() const
 {
     return partial_refresh_count_ >= kMaxPartialRefreshesBeforeFlush;
+}
+
+bool EpaperPanel::HasUpdatesSinceFull() const
+{
+    return partial_refresh_count_ > 0 || quick_clean_count_ > 0;
 }

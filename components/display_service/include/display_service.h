@@ -47,12 +47,20 @@ enum class ScreenId {
     kLockScreen,
 };
 
+// Declared weakest to strongest: MergeRefreshMode keeps the larger value.
 enum class RefreshMode {
+    // Moves only the pixels that changed, with no flash.
     kPartial,
+    // A screen change. Same flash-free update as kPartial until enough of them have run
+    // for contrast to fade, then a clean with a single flash. Use this for navigation,
+    // lock/unlock and wake.
+    kTransition,
     // Full-screen redraw on the panel's fast OTP waveform. Noticeably quicker than kFull
     // but clears accumulated ghosting less thoroughly, so kFull remains the right choice
-    // for periodic flushes and anything following a long partial run.
+    // for a thorough clean.
     kFast,
+    // The slow factory waveform, which flashes many times over a few seconds. Reserved for
+    // boot, shutdown, light-sleep entry and an explicit user request.
     kFull,
 };
 
@@ -72,13 +80,13 @@ enum class OverlayRefreshPolicy {
     // toasts). Partial is enough here: the underlay is redrawn and the small
     // overlay region settles cleanly without a full flash.
     kRebuildUnderlay,
-    // Rebuild the underlay with a FULL refresh. Used only when dismissing a LARGE
-    // overlay (keyboard, select list): clearing that much high-contrast area with
-    // a partial refresh leaves e-paper ghosting even with the bus serialized.
+    // Rebuild the underlay as a kTransition refresh. Used only when dismissing a LARGE
+    // overlay (keyboard, select list), which leaves more ghosting behind than a small
+    // one, so it is a point where the periodic clean may run.
     // This is centrally decided in DetermineOverlayRefreshPolicy by overlay type,
     // and made authoritative (see MergeOverlayRefreshPolicy + the UI-refresh
     // promotion) so a page's own partial dismiss refresh cannot downgrade it.
-    kRebuildUnderlayFull,
+    kRebuildUnderlayTransition,
     // Recomposite overlays over the cached underlay snapshot (partial). Used for
     // in-overlay updates that don't change which overlays are visible.
     kReuseUnderlaySnapshot,
@@ -136,14 +144,15 @@ esp_err_t RefreshCurrentScreen(RefreshMode refresh_mode = RefreshMode::kPartial)
 esp_err_t EnterDisplaySleep();
 esp_err_t EnterLightSleep();
 esp_err_t WakeDisplay();
-// Wakes the panel directly into `screen`, in one full refresh, instead of the panel's
+// Wakes the panel directly into `screen`, in one refresh, instead of the panel's
 // pre-sleep screen. Setting the current screen before waking (the way `SetCurrentScreen`
 // does) would race against this call: the async display command queue and this direct,
 // mutex-guarded wake path are two different subsystems, and there's no ordering
 // guarantee between "queue a screen change" and "wake and refresh now" -- a losing race
 // draws the pre-sleep screen first and the intended one a moment later as a second,
-// redundant full refresh. This does both atomically under the same lock.
-esp_err_t WakeDisplayToScreen(ScreenId screen);
+// redundant refresh. This does both atomically under the same lock.
+esp_err_t WakeDisplayToScreen(ScreenId screen,
+                              RefreshMode refresh_mode = RefreshMode::kTransition);
 esp_err_t RecoverAfterLightSleep();
 bool IsRefreshInProgress();
 

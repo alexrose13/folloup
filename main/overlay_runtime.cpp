@@ -307,20 +307,16 @@ OverlayRefreshSnapshot CaptureOverlayRefreshSnapshotLocked()
 display_service::OverlayRefreshPolicy DetermineOverlayRefreshPolicy(
     const OverlayRefreshSnapshot& before, const OverlayRefreshSnapshot& after)
 {
-    // Dismissing a LARGE overlay (keyboard, select list) needs a full refresh:
-    // clearing that much high-contrast area with a partial refresh leaves e-paper
-    // ghosting even now that SD I/O is serialized with the display on the shared
-    // bus. (The bus serialization fixed the *other* ghosting cause -- SD writes
-    // cutting into a partial refresh mid-transaction -- which is why small
-    // overlays clear fine with partial.) This is the single, central place that
-    // decides full-vs-partial on dismiss, by overlay type, so pages don't each
-    // choose (and drift).
+    // Dismissing a LARGE overlay (keyboard, select list) clears a lot of high-contrast
+    // area, so it counts as a screen change: flash-free normally, and a point where the
+    // periodic single-flash clean may run. This is the single, central place that decides
+    // this by overlay type, so pages don't each choose (and drift).
     const bool large_overlay_dismissed =
         (before.keyboard_visible && !after.keyboard_visible) ||
         (before.select_visible && !after.select_visible) ||
         (before.sticky_visible && !after.sticky_visible);
     if (large_overlay_dismissed) {
-        return display_service::OverlayRefreshPolicy::kRebuildUnderlayFull;
+        return display_service::OverlayRefreshPolicy::kRebuildUnderlayTransition;
     }
 
     // Any other visibility change (overlay shown or moved, or a small card
@@ -1281,7 +1277,7 @@ esp_err_t ShowStickyNotes(const std::vector<StickyNoteItem>& items)
 esp_err_t DismissStickyNotes()
 {
     display_service::OverlayRefreshPolicy refresh_policy =
-        display_service::OverlayRefreshPolicy::kRebuildUnderlayFull;
+        display_service::OverlayRefreshPolicy::kRebuildUnderlayTransition;
     {
         std::lock_guard<std::mutex> lock(s_state_mutex);
         if (!s_initialized) {

@@ -9,3 +9,7 @@ idf_component_register(
 )
 
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
+
+# Per-pixel drawing loops. The project builds at -Og, which leaves every pixel write as a
+# chain of real calls. Limited to this leaf file so page renderers keep their stack frames.
+set_source_files_properties("render_utils.cpp" PROPERTIES COMPILE_OPTIONS "-O2")

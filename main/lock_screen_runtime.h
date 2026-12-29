@@ -19,7 +19,7 @@ esp_err_t Show();
 esp_err_t ShowForShutdown();
 esp_err_t Hide();
 // Like Hide(), but for waking directly out of display/light sleep while locked: wakes
-// the panel straight to the restore screen in one full refresh instead of redrawing the
+// the panel straight to the restore screen in one refresh instead of redrawing the
 // lock screen first. Callers must already know the panel is currently asleep.
 esp_err_t HideWaking();
 esp_err_t Toggle();

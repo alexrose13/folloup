@@ -56,6 +56,13 @@ public:
     // Full-screen redraw on the panel's fast OTP waveform: quicker than
     // RefreshFullBase, but clears accumulated ghosting less thoroughly.
     esp_err_t RefreshFastBase();
+    // Redraw for a screen change. Normally one flash-free partial update; once the
+    // ghosting budget is spent it becomes RefreshQuickClean, and after enough of those a
+    // RefreshFullBase.
+    esp_err_t RefreshTransition();
+    // Restore contrast with a single flash: drive the glass to the inverse of the new
+    // frame, then to the new frame, both with the partial waveform.
+    esp_err_t RefreshQuickClean();
     esp_err_t RefreshChangedRegion();
     esp_err_t RefreshPartialFullScreen();
     esp_err_t Sleep();
@@ -71,26 +78,31 @@ public:
     bool RequiresBaseRefresh() const;
     bool CanPartialRefresh(int max_partial_refreshes) const;
     // True once the consecutive-partial-refresh soft budget is reached and the panel's
-    // contrast has started to fade enough to warrant a full re-drive. Does not force
-    // anything by itself -- it's up to the caller to decide when to act on it.
+    // contrast has started to fade. RefreshTransition() acts on it.
     bool NeedsGhostingFlush() const;
+    // True if anything has been drawn with the partial waveform since the last full one.
+    bool HasUpdatesSinceFull() const;
 
 private:
     esp_err_t InitSpiPort();
     esp_err_t InitGpio();
     esp_err_t HardwareReset();
     esp_err_t ReadBusy();
-    esp_err_t TransmitBytes(const uint8_t* data, int len);
+    esp_err_t TransmitBytes(const uint8_t* data, int len, bool invert = false);
     esp_err_t SendCommand(uint8_t command);
     esp_err_t SendData(uint8_t data);
     esp_err_t SendCommandWithData(uint8_t command, const uint8_t* data, int len);
-    esp_err_t WriteBytes(const uint8_t* data, int len);
+    esp_err_t WriteBytes(const uint8_t* data, int len, bool invert = false);
     esp_err_t SetWindow(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint16_t y_end);
     esp_err_t SetCursor(uint16_t x_start, uint16_t y_start);
     esp_err_t RefreshFullBaseInternal(bool fast);
     esp_err_t InitFull(bool fast);
     esp_err_t InitPartial();
     esp_err_t DisplayFullBase();
+    esp_err_t ResumeFromSleep();
+    // One partial-waveform drive from previous_image to current_image.
+    esp_err_t DrivePartial(const uint8_t* previous_image, bool invert_previous,
+                           const uint8_t* current_image, bool invert_current);
     esp_err_t TurnOnDisplay();
     esp_err_t TurnOnDisplayFast();
     esp_err_t TurnOnDisplayPart();
@@ -112,6 +124,10 @@ private:
     bool base_image_initialized_ = false;
     bool wake_refresh_pending_ = false;
     int partial_refresh_count_ = 0;
+    int quick_clean_count_ = 0;
+    // previous_framebuffer_ matches what the glass shows. Survives panel deep sleep (the
+    // image and PSRAM both persist), which is what lets a wake skip the full waveform.
+    bool glass_image_known_ = false;
     EpaperPanelMetrics metrics_ = {};
 };
 

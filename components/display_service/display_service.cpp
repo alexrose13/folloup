@@ -44,10 +44,6 @@ constexpr int kPortraitWidth = WAVESHARE_EPD_HEIGHT;
 constexpr int kPortraitHeight = WAVESHARE_EPD_WIDTH;
 constexpr int kSplashLogoGap = design::spacing::k16;
 constexpr uint32_t kDisplayTaskStackWords = 4096;
-// How long DisplayTask waits for a new command, once EpaperPanel::NeedsGhostingFlush()
-// is true, before treating the gap as "input paused" and running the deferred full
-// refresh below instead of waiting for the panel's own hard ceiling to force it inline.
-constexpr uint32_t kGhostingFlushIdleMs = 500;
 
 enum class DisplayCommandType {
     kSetScreen,
@@ -581,6 +577,8 @@ const char* RefreshModeName(RefreshMode refresh_mode)
     switch (refresh_mode) {
         case RefreshMode::kPartial:
             return "partial";
+        case RefreshMode::kTransition:
+            return "transition";
         case RefreshMode::kFast:
             return "fast";
         case RefreshMode::kFull:
@@ -606,8 +604,8 @@ const char* OverlayRefreshPolicyName(OverlayRefreshPolicy policy)
     switch (policy) {
         case OverlayRefreshPolicy::kRebuildUnderlay:
             return "rebuild_underlay";
-        case OverlayRefreshPolicy::kRebuildUnderlayFull:
-            return "rebuild_underlay_full";
+        case OverlayRefreshPolicy::kRebuildUnderlayTransition:
+            return "rebuild_underlay_transition";
         case OverlayRefreshPolicy::kReuseUnderlaySnapshot:
             return "reuse_underlay_snapshot";
         default:
@@ -630,6 +628,8 @@ esp_err_t RefreshForMode(EpaperPanel& panel, RefreshMode refresh_mode)
             return panel.RefreshFullBase();
         case RefreshMode::kFast:
             return panel.RefreshFastBase();
+        case RefreshMode::kTransition:
+            return panel.RefreshTransition();
         case RefreshMode::kPartial:
         default:
             return panel.RefreshPartialFullScreen();
@@ -1014,17 +1014,13 @@ esp_err_t EnqueueDisplayCommand(const DisplayCommand& incoming)
 
     std::lock_guard<std::mutex> lock(s_command_queue_mutex);
 
-    const auto implies_full_refresh = [](const DisplayCommand& command) {
-        switch (command.type) {
-            case DisplayCommandType::kRefreshOverlay:
-                return command.overlay_refresh_policy ==
-                       OverlayRefreshPolicy::kRebuildUnderlayFull;
-            case DisplayCommandType::kRefreshCurrent:
-            case DisplayCommandType::kSetScreen:
-                return command.refresh_request.refresh_mode != RefreshMode::kPartial;
-            default:
-                return false;
+    const auto command_refresh_mode = [](const DisplayCommand& command) {
+        if (command.type == DisplayCommandType::kRefreshOverlay) {
+            return command.overlay_refresh_policy == OverlayRefreshPolicy::kRebuildUnderlayTransition
+                       ? RefreshMode::kTransition
+                       : RefreshMode::kPartial;
         }
+        return command.refresh_request.refresh_mode;
     };
 
     DisplayCommand merged = incoming;
@@ -1062,26 +1058,22 @@ esp_err_t EnqueueDisplayCommand(const DisplayCommand& incoming)
         }
 
         // The queue is a single slot, so xQueueOverwrite discards whatever is
-        // pending. When the display task is busy (e.g. mid-refresh), a queued
-        // FULL refresh (screen transition, wake,
-        // de-ghost reseed) can be sitting here when a partial refresh of a
-        // different command type arrives. The merges above only apply within a
-        // command type, so a cross-type partial would silently drop the pending
-        // full and leave ghosting. Never lose a queued full: promote the survivor
-        // so a full-screen refresh still happens.
-        if (implies_full_refresh(pending) && !implies_full_refresh(merged)) {
-            if (merged.type == DisplayCommandType::kSetScreen) {
-                // Keep the screen transition, just make it a full refresh.
-                merged.refresh_request.refresh_mode = RefreshMode::kFull;
-            } else {
-                // A full-screen refresh of the current screen also repaints the
+        // pending. When the display task is busy (e.g. mid-refresh), a stronger
+        // refresh (screen transition, forced full) can be sitting here when a partial
+        // of a different command type arrives. The merges above only apply within a
+        // command type, so a cross-type partial would silently drop it. Promote the
+        // survivor to the stronger mode instead.
+        const RefreshMode pending_mode = command_refresh_mode(pending);
+        if (pending_mode > command_refresh_mode(merged)) {
+            if (merged.type != DisplayCommandType::kSetScreen) {
+                // A whole-screen refresh of the current screen also repaints the
                 // current overlays, so it safely subsumes a dropped overlay or
                 // screen partial.
                 merged.type = DisplayCommandType::kRefreshCurrent;
                 merged.screen = s_current_screen.load(std::memory_order_relaxed);
-                merged.refresh_request.refresh_mode = RefreshMode::kFull;
                 merged.refresh_request.scope = RefreshScope::kScreen;
             }
+            merged.refresh_request.refresh_mode = pending_mode;
         }
     }
 
@@ -1225,15 +1217,15 @@ esp_err_t RefreshCurrentScreenLocked(RefreshMode refresh_mode)
 esp_err_t RefreshOverlayStateLocked(OverlayRefreshPolicy policy)
 {
     if (policy == OverlayRefreshPolicy::kRebuildUnderlay ||
-        policy == OverlayRefreshPolicy::kRebuildUnderlayFull || !s_underlay_snapshot_valid) {
-        const RefreshMode refresh_mode = policy == OverlayRefreshPolicy::kRebuildUnderlayFull
-                                             ? RefreshMode::kFull
+        policy == OverlayRefreshPolicy::kRebuildUnderlayTransition || !s_underlay_snapshot_valid) {
+        const RefreshMode refresh_mode = policy == OverlayRefreshPolicy::kRebuildUnderlayTransition
+                                             ? RefreshMode::kTransition
                                              : RefreshMode::kPartial;
         ESP_LOGI(kTag,
-                 "Overlay refresh path: policy=%s snapshot_valid=%d full=%d",
+                 "Overlay refresh path: policy=%s snapshot_valid=%d transition=%d",
                  OverlayRefreshPolicyName(policy),
                  s_underlay_snapshot_valid ? 1 : 0,
-                 refresh_mode == RefreshMode::kFull ? 1 : 0);
+                 refresh_mode == RefreshMode::kTransition ? 1 : 0);
         return RefreshCurrentScreenLocked(refresh_mode);
     }
 
@@ -1272,28 +1264,7 @@ void DisplayTask(void*)
     command.screen = ScreenId::kHome;
     command.refresh_request.refresh_mode = RefreshMode::kPartial;
     while (true) {
-        // Normally block indefinitely for the next command. But once the panel's
-        // consecutive-partial-refresh soft budget is spent, poll with a short timeout
-        // instead: a gap of kGhostingFlushIdleMs with no new command means input has
-        // paused, which is the point to run the deferred ghosting flush below rather
-        // than forcing it inline on whichever partial refresh happens to hit the panel's
-        // hard ceiling.
-        TickType_t wait_ticks = portMAX_DELAY;
-        {
-            std::lock_guard<std::mutex> lock(s_panel_mutex);
-            if (!s_display_sleeping && Panel().NeedsGhostingFlush()) {
-                wait_ticks = pdMS_TO_TICKS(kGhostingFlushIdleMs);
-            }
-        }
-
-        if (xQueueReceive(s_command_queue, &command, wait_ticks) != pdTRUE) {
-            std::lock_guard<std::mutex> lock(s_panel_mutex);
-            if (!s_display_sleeping && Panel().NeedsGhostingFlush()) {
-                const esp_err_t err = RefreshCurrentScreenLocked(RefreshMode::kFull);
-                if (err != ESP_OK) {
-                    ESP_LOGW(kTag, "Deferred ghosting flush failed: %s", esp_err_to_name(err));
-                }
-            }
+        if (xQueueReceive(s_command_queue, &command, portMAX_DELAY) != pdTRUE) {
             continue;
         }
 
@@ -1397,17 +1368,16 @@ esp_err_t StartDisplayTask()
 
 RefreshMode MergeRefreshMode(RefreshMode lhs, RefreshMode rhs)
 {
-    return lhs == RefreshMode::kFull || rhs == RefreshMode::kFull ? RefreshMode::kFull
-                                                                  : RefreshMode::kPartial;
+    return std::max(lhs, rhs);  // declared weakest to strongest
 }
 
 RefreshRequest MergeRefreshRequest(const RefreshRequest& lhs, const RefreshRequest& rhs)
 {
     RefreshRequest merged = {};
     merged.refresh_mode = MergeRefreshMode(lhs.refresh_mode, rhs.refresh_mode);
-    // kScreen (always refresh) dominates kRegion (skip when unchanged); a full refresh
-    // is always whole-screen.
-    merged.scope = merged.refresh_mode == RefreshMode::kFull ||
+    // kScreen (always refresh) dominates kRegion (skip when unchanged); anything stronger
+    // than a partial is always whole-screen.
+    merged.scope = merged.refresh_mode != RefreshMode::kPartial ||
                            lhs.scope == RefreshScope::kScreen ||
                            rhs.scope == RefreshScope::kScreen
                        ? RefreshScope::kScreen
@@ -1419,9 +1389,9 @@ OverlayRefreshPolicy MergeOverlayRefreshPolicy(OverlayRefreshPolicy lhs, Overlay
 {
     // Strongest policy wins so a coalesced batch never downgrades a large-overlay
     // dismissal's full refresh: full > rebuild(partial) > reuse-snapshot.
-    if (lhs == OverlayRefreshPolicy::kRebuildUnderlayFull ||
-        rhs == OverlayRefreshPolicy::kRebuildUnderlayFull) {
-        return OverlayRefreshPolicy::kRebuildUnderlayFull;
+    if (lhs == OverlayRefreshPolicy::kRebuildUnderlayTransition ||
+        rhs == OverlayRefreshPolicy::kRebuildUnderlayTransition) {
+        return OverlayRefreshPolicy::kRebuildUnderlayTransition;
     }
     if (lhs == OverlayRefreshPolicy::kRebuildUnderlay ||
         rhs == OverlayRefreshPolicy::kRebuildUnderlay) {
@@ -1827,7 +1797,16 @@ esp_err_t EnterLightSleep()
     }
 
     std::lock_guard<std::mutex> lock(s_panel_mutex);
-    if (s_display_sleeping) {
+    // The device has been idle for a long time, so this is where the slow, many-flash full
+    // waveform goes: it clears what partial updates left behind while nobody is waiting on
+    // the screen. The panel may already be asleep; a full refresh wakes it.
+    if (Panel().HasUpdatesSinceFull()) {
+        const esp_err_t err = RefreshCurrentScreenLocked(RefreshMode::kFull);
+        if (err != ESP_OK) {
+            ESP_LOGW(kTag, "Pre-sleep panel clean failed: %s", esp_err_to_name(err));
+        }
+    }
+    if (s_display_sleeping && Panel().state() == EpaperPanelState::kDeepSleep) {
         return ESP_OK;
     }
     ESP_RETURN_ON_ERROR(SleepPanelLocked("light sleep"), kTag, "light sleep failed");
@@ -1846,15 +1825,15 @@ esp_err_t WakeDisplay()
         return ESP_OK;
     }
 
-    ESP_RETURN_ON_ERROR(RefreshCurrentScreenLocked(RefreshMode::kFull),
+    ESP_RETURN_ON_ERROR(RefreshCurrentScreenLocked(RefreshMode::kTransition),
                         kTag,
                         "display wake refresh failed");
     s_display_sleeping = false;
-    ESP_LOGI(kTag, "Display woke with full refresh");
+    ESP_LOGI(kTag, "Display woke");
     return ESP_OK;
 }
 
-esp_err_t WakeDisplayToScreen(ScreenId screen)
+esp_err_t WakeDisplayToScreen(ScreenId screen, RefreshMode refresh_mode)
 {
     if (!s_initialized) {
         return ESP_ERR_INVALID_STATE;
@@ -1862,16 +1841,11 @@ esp_err_t WakeDisplayToScreen(ScreenId screen)
 
     std::lock_guard<std::mutex> lock(s_panel_mutex);
     s_current_screen.store(screen, std::memory_order_relaxed);
-    if (!s_display_sleeping) {
-        return RefreshCurrentScreenLocked(RefreshMode::kFull);
-    }
-
-    ESP_RETURN_ON_ERROR(RefreshCurrentScreenLocked(RefreshMode::kFull),
+    ESP_RETURN_ON_ERROR(RefreshCurrentScreenLocked(refresh_mode),
                         kTag,
                         "display wake-to-screen refresh failed");
     s_display_sleeping = false;
-    ESP_LOGI(kTag, "Display woke directly to screen=%d with full refresh",
-             static_cast<int>(screen));
+    ESP_LOGI(kTag, "Display showing screen=%d", static_cast<int>(screen));
     return ESP_OK;
 }
 
@@ -1882,11 +1856,11 @@ esp_err_t RecoverAfterLightSleep()
     }
 
     std::lock_guard<std::mutex> lock(s_panel_mutex);
-    ESP_RETURN_ON_ERROR(RefreshCurrentScreenLocked(RefreshMode::kFull),
+    ESP_RETURN_ON_ERROR(RefreshCurrentScreenLocked(RefreshMode::kTransition),
                         kTag,
                         "display light-sleep recovery refresh failed");
     s_display_sleeping = false;
-    ESP_LOGI(kTag, "Display recovered after light sleep with forced full refresh");
+    ESP_LOGI(kTag, "Display recovered after light sleep");
     return ESP_OK;
 }
 

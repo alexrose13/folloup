@@ -225,6 +225,7 @@ esp_err_t EpaperPanel::ReadBusy()
                      static_cast<unsigned long>(config_.busy_timeout_ms));
             state_ = EpaperPanelState::kUninitialized;
             base_image_initialized_ = false;
+            glass_image_known_ = false;
             wake_refresh_pending_ = true;
             partial_refresh_count_ = 0;
             return ESP_ERR_TIMEOUT;
@@ -240,7 +241,7 @@ esp_err_t EpaperPanel::ReadBusy()
     return ESP_OK;
 }
 
-esp_err_t EpaperPanel::TransmitBytes(const uint8_t* data, int len)
+esp_err_t EpaperPanel::TransmitBytes(const uint8_t* data, int len, bool invert)
 {
     if (data == nullptr || len <= 0) {
         return ESP_OK;
@@ -253,7 +254,13 @@ esp_err_t EpaperPanel::TransmitBytes(const uint8_t* data, int len)
     int offset = 0;
     while (remaining > 0) {
         const int chunk_size = std::min(remaining, spi_tx_buffer_len_);
-        memcpy(spi_tx_buffer_, data + offset, static_cast<size_t>(chunk_size));
+        if (invert) {
+            for (int i = 0; i < chunk_size; ++i) {
+                spi_tx_buffer_[i] = static_cast<uint8_t>(~data[offset + i]);
+            }
+        } else {
+            memcpy(spi_tx_buffer_, data + offset, static_cast<size_t>(chunk_size));
+        }
 
         spi_transaction_t transaction = {};
         transaction.length = 8 * chunk_size;
@@ -303,11 +310,11 @@ esp_err_t EpaperPanel::SendCommandWithData(uint8_t command, const uint8_t* data,
     return err;
 }
 
-esp_err_t EpaperPanel::WriteBytes(const uint8_t* data, int len)
+esp_err_t EpaperPanel::WriteBytes(const uint8_t* data, int len, bool invert)
 {
     SetDc(1);
     SetCs(0);
-    const esp_err_t err = TransmitBytes(data, len);
+    const esp_err_t err = TransmitBytes(data, len, invert);
     SetCs(1);
     return err;
 }

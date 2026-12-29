@@ -290,11 +290,13 @@ void UiRefreshTask(void*)
                     // the screen rebuild below supersedes the (otherwise dropped) overlay
                     // refresh. A page's own dismiss refresh is usually partial, which would
                     // leave the large overlay's footprint as ghosting, so honor the central
-                    // full-on-dismiss decision by promoting this screen refresh to full.
+                    // decision by promoting this screen refresh to a transition.
                     if (any_overlay_refresh &&
                         merged_overlay_refresh_policy ==
-                            display_service::OverlayRefreshPolicy::kRebuildUnderlayFull) {
-                        merged_refresh_request.refresh_mode = display_service::RefreshMode::kFull;
+                            display_service::OverlayRefreshPolicy::kRebuildUnderlayTransition) {
+                        merged_refresh_request.refresh_mode = display_service::MergeRefreshMode(
+                            merged_refresh_request.refresh_mode,
+                            display_service::RefreshMode::kTransition);
                         merged_refresh_request.scope = display_service::RefreshScope::kScreen;
                     }
                     err = display_service::RequestRefreshCurrentScreen(merged_refresh_request,

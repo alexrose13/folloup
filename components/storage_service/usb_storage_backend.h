@@ -16,6 +16,10 @@ esp_err_t EnterUsbMode();
 esp_err_t ExitUsbMode();
 bool IsActive();
 
+// Gives the USB port back to the chip's serial port if USB mode still holds it. Does nothing
+// otherwise. The selection survives a restart, so this also runs once early at boot.
+void ReturnPortToSerial();
+
 }  // namespace usb_storage_backend
 
 #endif  // USB_STORAGE_BACKEND_H_

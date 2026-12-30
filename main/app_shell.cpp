@@ -2214,6 +2214,7 @@ void InitDeviceSleepRuntime()
 void Run()
 {
     ESP_ERROR_CHECK(power_service::EnablePowerHold());
+    storage_service::RestoreSerialPort();
     ConfirmPendingOtaImage();
     ESP_ERROR_CHECK(power_service::Init());
     power_service::LogDebugStatus();

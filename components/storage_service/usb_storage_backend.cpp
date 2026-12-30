@@ -5,7 +5,11 @@
 
 #include "driver/sdmmc_host.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "hal/usb_serial_jtag_ll.h"
 #include "sdmmc_cmd.h"
+#include "soc/rtc_cntl_struct.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
 #include "tinyusb_msc.h"
@@ -15,6 +19,8 @@ namespace usb_storage_backend {
 namespace {
 
 constexpr const char* kTag = "UsbStorageBackend";
+// Long enough for a computer to notice that the USB drive is gone.
+constexpr uint32_t kDetachMs = 200;
 
 std::mutex s_mutex;
 sdmmc_card_t* s_card = nullptr;
@@ -98,6 +104,8 @@ void CleanupLocked()
         }
         s_driver_installed = false;
     }
+    // Also needed after a failed install, which can already have taken the port.
+    ReturnPortToSerial();
 
     if (s_card != nullptr) {
         DeinitHost(s_card->host);
@@ -109,6 +117,22 @@ void CleanupLocked()
 }
 
 }  // namespace
+
+// The ESP32-S3 has one internal USB PHY, shared by the USB-OTG core (TinyUSB) and the serial port
+// used for flashing and logs. Installing TinyUSB switches it to USB-OTG, and uninstalling doesn't
+// switch it back. The switch is in the RTC domain, so only cutting the power resets it.
+void ReturnPortToSerial()
+{
+    if (!RTCCNTL.usb_conf.sw_usb_phy_sel) {
+        return;
+    }
+    // Come back as a newly plugged-in device, or the computer keeps looking for the USB drive.
+    usb_serial_jtag_ll_phy_enable_pad(false);
+    usb_serial_jtag_ll_phy_enable_external(false);
+    vTaskDelay(pdMS_TO_TICKS(kDetachMs));
+    usb_serial_jtag_ll_phy_enable_pad(true);
+    ESP_LOGI(kTag, "USB port returned to serial");
+}
 
 esp_err_t EnterUsbMode()
 {

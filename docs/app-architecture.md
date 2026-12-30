@@ -1298,6 +1298,11 @@ the change.
 - avoid progress-checkpoint UI churn during format; the current product flow
   shows a single "Formatting in progress. Please wait..." modal until the
   operation completes with success or error
+- share the card over USB ("OTG" mode). The chip's single USB PHY is switched
+  from the serial port to TinyUSB for this, and TinyUSB doesn't switch it back.
+  `usb_storage_backend::ReturnPortToSerial()` does, on leaving the mode and once
+  early at boot: the switch survives a restart, and without it the board can't be
+  flashed until its power is cut
 - log mount status, total/free bytes, and a small root directory preview
 - write/read `/sdcard/SDPROBE.TXT` once as a bring-up probe
 

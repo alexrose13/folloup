@@ -53,12 +53,18 @@ constexpr EpaperCleanPolicy kFastCleanPolicy = {
     .max_partials = 40,
     .quick_cleans_before_full = 10,
 };
-// Cleaning on every screen change would reach the slow full waveform every few minutes at the
+// Cleaning on every screen change would make the slow full waveform due every few minutes at the
 // default limit, and each clean leaves far less behind, so that limit is higher here.
 constexpr EpaperCleanPolicy kCrispCleanPolicy = {
     .partials_before_clean = 0,
     .max_partials = 10,
     .quick_cleans_before_full = 30,
+};
+// The quick waveform drives each pixel for less time, so leftovers are expected to build up sooner.
+constexpr EpaperCleanPolicy kExperimentalCleanPolicy = {
+    .partials_before_clean = 6,
+    .max_partials = 12,
+    .quick_cleans_before_full = 5,
 };
 
 std::atomic<RefreshProfile> s_refresh_profile{RefreshProfile::kBalanced};
@@ -96,6 +102,8 @@ std::mutex s_panel_mutex;
 std::mutex s_command_queue_mutex;
 bool s_display_sleeping = false;
 std::atomic<bool> s_refresh_in_progress = false;
+uint32_t s_drawn_reader_page = 0;  // guarded by s_panel_mutex
+std::atomic<uint32_t> s_shown_reader_page = 0;
 std::atomic<ScreenId> s_current_screen = ScreenId::kHome;
 epaper_ui::StatusBarState s_status_bar_state = {};
 epaper_ui::GlobalFooterState s_global_footer_state = {};
@@ -107,6 +115,8 @@ epaper_ui::WifiPageState s_wifi_page_state = {};
 epaper_ui::TimePageState s_time_page_state = {};
 epaper_ui::DashboardPageState s_dashboard_page_state = {};
 epaper_ui::TopicsBrowsePageState s_topics_browse_page_state = {};
+epaper_ui::BooksPageState s_books_page_state = {};
+epaper_ui::ReaderPageState s_reader_page_state = {};
 epaper_ui::TopicEntriesPageState s_topic_entries_page_state = {};
 epaper_ui::SummarizePageState s_summarize_page_state = {};
 epaper_ui::NotesPageState s_notes_page_state = {};
@@ -134,6 +144,8 @@ struct RenderSnapshot {
     epaper_ui::TimePageState time_page = {};
     epaper_ui::DashboardPageState dashboard_page = {};
     epaper_ui::TopicsBrowsePageState topics_browse_page = {};
+    epaper_ui::BooksPageState books_page = {};
+    epaper_ui::ReaderPageState reader_page = {};
     epaper_ui::TopicEntriesPageState topic_entries_page = {};
     epaper_ui::SummarizePageState summarize_page = {};
     epaper_ui::NotesPageState notes_page = {};
@@ -208,7 +220,12 @@ EpaperPanel& Panel()
 void ApplyRefreshProfile(RefreshProfile profile)
 {
     s_refresh_profile.store(profile, std::memory_order_relaxed);
+    Panel().SetPartialWaveform(
+        profile == RefreshProfile::kExperimental ? &kEpaperQuickPartialWaveform : nullptr);
     switch (profile) {
+        case RefreshProfile::kExperimental:
+            Panel().SetCleanPolicy(kExperimentalCleanPolicy);
+            break;
         case RefreshProfile::kFast:
             Panel().SetCleanPolicy(kFastCleanPolicy);
             break;
@@ -230,7 +247,7 @@ void LoadRefreshProfile()
         (void)nvs_get_u8(handle, kRefreshProfileNvsKey, &value);
         nvs_close(handle);
     }
-    if (value > static_cast<uint8_t>(RefreshProfile::kCrisp)) {
+    if (value > static_cast<uint8_t>(RefreshProfile::kExperimental)) {
         value = static_cast<uint8_t>(RefreshProfile::kBalanced);
     }
     ApplyRefreshProfile(static_cast<RefreshProfile>(value));
@@ -251,6 +268,8 @@ const RenderSnapshot& CaptureRenderSnapshot()
     snapshot.time_page = s_time_page_state;
     snapshot.dashboard_page = s_dashboard_page_state;
     snapshot.topics_browse_page = s_topics_browse_page_state;
+    snapshot.books_page = s_books_page_state;
+    snapshot.reader_page = s_reader_page_state;
     snapshot.topic_entries_page = s_topic_entries_page_state;
     snapshot.summarize_page = s_summarize_page_state;
     snapshot.notes_page = s_notes_page_state;
@@ -440,6 +459,33 @@ void DrawTopicsBrowseUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapsh
                                     snapshot.global_footer);
 }
 
+void DrawBooksUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
+{
+    EpaperPanel& panel = Panel();
+    panel.Clear(true);
+    epaper_ui::DrawBooksPage(framebuffer,
+                             WAVESHARE_EPD_WIDTH,
+                             WAVESHARE_EPD_HEIGHT,
+                             kPortraitWidth,
+                             kPortraitHeight,
+                             snapshot.books_page,
+                             snapshot.status_bar,
+                             snapshot.global_footer);
+}
+
+void DrawReaderUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
+{
+    EpaperPanel& panel = Panel();
+    panel.Clear(true);
+    epaper_ui::DrawReaderPage(framebuffer,
+                              WAVESHARE_EPD_WIDTH,
+                              WAVESHARE_EPD_HEIGHT,
+                              kPortraitWidth,
+                              kPortraitHeight,
+                              snapshot.reader_page);
+    s_drawn_reader_page = snapshot.reader_page.page_serial;
+}
+
 void DrawTopicEntriesUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
 {
     EpaperPanel& panel = Panel();
@@ -539,6 +585,11 @@ void DrawDetailsUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
 
 void LogMetrics(const EpaperPanelMetrics& metrics)
 {
+    if (metrics.spi_transfer_us == 0) {
+        ESP_LOGI(kTag, "refresh skipped: nothing changed (draw=%lldus)",
+                 static_cast<long long>(s_draw_us));
+        return;
+    }
     ESP_LOGI(kTag,
              "refresh metrics: draw=%lldus busy=%lldus spi=%lldus reset=%lldus trigger=%lldus init=%lldus",
              static_cast<long long>(s_draw_us),
@@ -592,6 +643,22 @@ const char* OverlayRefreshPolicyName(OverlayRefreshPolicy policy)
 
 esp_err_t RefreshCurrentScreenLocked(RefreshMode refresh_mode);
 
+// Runs one refresh. If it fails in the experimental mode (the panel never reported that it had
+// finished), returns to Balanced and redraws with the full waveform, which also resets the panel.
+// Not saved, because an NVS write does not belong on this task's small stack: the saved choice is
+// tried again after a restart.
+esp_err_t DrivePanel(EpaperPanel& panel, esp_err_t (EpaperPanel::*refresh)())
+{
+    const esp_err_t err = (panel.*refresh)();
+    if (err == ESP_OK ||
+        s_refresh_profile.load(std::memory_order_relaxed) != RefreshProfile::kExperimental) {
+        return err;
+    }
+    ESP_LOGW(kTag, "Experimental refresh failed (%s); returning to Balanced", esp_err_to_name(err));
+    ApplyRefreshProfile(RefreshProfile::kBalanced);
+    return panel.RefreshFullBase();
+}
+
 esp_err_t RefreshForMode(EpaperPanel& panel, RefreshMode refresh_mode)
 {
     // Logged on every panel drive so a refresh complaint can be read off the device
@@ -602,14 +669,14 @@ esp_err_t RefreshForMode(EpaperPanel& panel, RefreshMode refresh_mode)
              static_cast<int>(s_current_screen.load(std::memory_order_relaxed)));
     switch (refresh_mode) {
         case RefreshMode::kFull:
-            return panel.RefreshFullBase();
+            return DrivePanel(panel, &EpaperPanel::RefreshFullBase);
         case RefreshMode::kFast:
-            return panel.RefreshFastBase();
+            return DrivePanel(panel, &EpaperPanel::RefreshFastBase);
         case RefreshMode::kTransition:
-            return panel.RefreshTransition();
+            return DrivePanel(panel, &EpaperPanel::RefreshTransition);
         case RefreshMode::kPartial:
         default:
-            return panel.RefreshPartialFullScreen();
+            return DrivePanel(panel, &EpaperPanel::RefreshPartialFullScreen);
     }
 }
 
@@ -804,6 +871,46 @@ esp_err_t ApplyTopicsBrowse(RefreshMode refresh_mode)
     // screen, skips merging into this refresh, and lands afterwards as a separate
     // partial-waveform drive over an image that was already correct.
     s_current_screen.store(ScreenId::kTopicsBrowse, std::memory_order_relaxed);
+    RefreshBusyGuard refresh_busy;
+    const esp_err_t err = RefreshForMode(panel, refresh_mode);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    LogMetrics(panel.metrics());
+    return ESP_OK;
+}
+
+esp_err_t ApplyBooks(RefreshMode refresh_mode)
+{
+    const RenderSnapshot& snapshot = CaptureRenderSnapshot();
+    EpaperPanel& panel = Panel();
+    DrawBooksUnderlay(panel.framebuffer(), snapshot);
+    CaptureUnderlaySnapshot(panel.framebuffer());
+    DrawCurrentOverlays(panel.framebuffer(), snapshot);
+
+    // Before driving the panel, for the reason given in ApplyTopicsBrowse.
+    s_current_screen.store(ScreenId::kBooks, std::memory_order_relaxed);
+    RefreshBusyGuard refresh_busy;
+    const esp_err_t err = RefreshForMode(panel, refresh_mode);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    LogMetrics(panel.metrics());
+    return ESP_OK;
+}
+
+esp_err_t ApplyReader(RefreshMode refresh_mode)
+{
+    const RenderSnapshot& snapshot = CaptureRenderSnapshot();
+    EpaperPanel& panel = Panel();
+    DrawReaderUnderlay(panel.framebuffer(), snapshot);
+    CaptureUnderlaySnapshot(panel.framebuffer());
+    DrawCurrentOverlays(panel.framebuffer(), snapshot);
+
+    // Before driving the panel, for the reason given in ApplyTopicsBrowse.
+    s_current_screen.store(ScreenId::kReader, std::memory_order_relaxed);
     RefreshBusyGuard refresh_busy;
     const esp_err_t err = RefreshForMode(panel, refresh_mode);
     if (err != ESP_OK) {
@@ -1060,7 +1167,7 @@ esp_err_t EnqueueDisplayCommand(const DisplayCommand& incoming)
 esp_err_t RefreshCurrentScreenRegionLocked()
 {
     // Renders the whole frame and lets the driver drive only the rendered pixel delta
-    // (EpaperPanel::RefreshChangedRegion), skipping entirely when nothing changed. No
+    // (EpaperPanel::RefreshPartialFullScreen), skipping entirely when nothing changed. No
     // caller-supplied region is needed — the delta is derived from the framebuffer vs the
     // glass shadow, so a partial refresh can never strand a changed pixel.
     const RenderSnapshot& snapshot = CaptureRenderSnapshot();
@@ -1094,6 +1201,12 @@ esp_err_t RefreshCurrentScreenRegionLocked()
         case ScreenId::kTopicsBrowse:
             DrawTopicsBrowseUnderlay(panel.framebuffer(), snapshot);
             break;
+        case ScreenId::kBooks:
+            DrawBooksUnderlay(panel.framebuffer(), snapshot);
+            break;
+        case ScreenId::kReader:
+            DrawReaderUnderlay(panel.framebuffer(), snapshot);
+            break;
         case ScreenId::kTopicEntries:
             DrawTopicEntriesUnderlay(panel.framebuffer(), snapshot);
             break;
@@ -1126,7 +1239,7 @@ esp_err_t RefreshCurrentScreenRegionLocked()
     DrawCurrentOverlays(panel.framebuffer(), snapshot);
 
     RefreshBusyGuard refresh_busy;
-    const esp_err_t err = panel.RefreshChangedRegion();
+    const esp_err_t err = DrivePanel(panel, &EpaperPanel::RefreshPartialFullScreen);
     if (err != ESP_OK) {
         return err;
     }
@@ -1144,7 +1257,7 @@ esp_err_t ApplyStartupSplash()
                                 kPortraitWidth, kPortraitHeight);
 
     RefreshBusyGuard refresh_busy;
-    const esp_err_t err = panel.RefreshFullBase();
+    const esp_err_t err = DrivePanel(panel, &EpaperPanel::RefreshFullBase);
     if (err != ESP_OK) {
         return err;
     }
@@ -1172,6 +1285,10 @@ esp_err_t RefreshCurrentScreenLocked(RefreshMode refresh_mode)
             return ApplyTime(refresh_mode);
         case ScreenId::kTopicsBrowse:
             return ApplyTopicsBrowse(refresh_mode);
+        case ScreenId::kBooks:
+            return ApplyBooks(refresh_mode);
+        case ScreenId::kReader:
+            return ApplyReader(refresh_mode);
         case ScreenId::kTopicEntries:
             return ApplyTopicEntries(refresh_mode);
         case ScreenId::kSummarize:
@@ -1218,7 +1335,7 @@ esp_err_t RefreshOverlayStateLocked(OverlayRefreshPolicy policy)
     DrawCurrentOverlays(panel.framebuffer(), snapshot);
 
     RefreshBusyGuard refresh_busy;
-    const esp_err_t err = panel.RefreshPartialFullScreen();
+    const esp_err_t err = DrivePanel(panel, &EpaperPanel::RefreshPartialFullScreen);
     if (err != ESP_OK) {
         return err;
     }
@@ -1281,6 +1398,10 @@ void DisplayTask(void*)
                 err = ApplyTime(command.refresh_request.refresh_mode);
             } else if (command.screen == ScreenId::kTopicsBrowse) {
                 err = ApplyTopicsBrowse(command.refresh_request.refresh_mode);
+            } else if (command.screen == ScreenId::kBooks) {
+                err = ApplyBooks(command.refresh_request.refresh_mode);
+            } else if (command.screen == ScreenId::kReader) {
+                err = ApplyReader(command.refresh_request.refresh_mode);
             } else if (command.screen == ScreenId::kTopicEntries) {
                 err = ApplyTopicEntries(command.refresh_request.refresh_mode);
             } else if (command.screen == ScreenId::kSummarize) {
@@ -1310,6 +1431,8 @@ void DisplayTask(void*)
         if (err != ESP_OK) {
             ESP_LOGW(kTag, "Display refresh failed (mode=%s): %s",
                      RefreshModeName(command.refresh_request.refresh_mode), esp_err_to_name(err));
+        } else if (s_current_screen.load(std::memory_order_relaxed) == ScreenId::kReader) {
+            s_shown_reader_page.store(s_drawn_reader_page, std::memory_order_relaxed);
         }
     }
 }
@@ -1556,6 +1679,28 @@ esp_err_t SetTopicsBrowsePageState(const epaper_ui::TopicsBrowsePageState& state
     return ESP_OK;
 }
 
+esp_err_t SetBooksPageState(const epaper_ui::BooksPageState& state)
+{
+    if (!s_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    std::lock_guard<std::mutex> lock(s_state_mutex);
+    s_books_page_state = state;
+    return ESP_OK;
+}
+
+esp_err_t SetReaderPageState(const epaper_ui::ReaderPageState& state)
+{
+    if (!s_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    std::lock_guard<std::mutex> lock(s_state_mutex);
+    s_reader_page_state = state;
+    return ESP_OK;
+}
+
 esp_err_t SetTopicEntriesPageState(const epaper_ui::TopicEntriesPageState& state)
 {
     if (!s_initialized) {
@@ -1776,7 +1921,7 @@ esp_err_t RefreshCurrentScreen(RefreshMode refresh_mode)
     });
 }
 
-esp_err_t EnterDisplaySleep()
+esp_err_t EnterDisplaySleep(bool unattended)
 {
     if (!s_initialized) {
         return ESP_ERR_INVALID_STATE;
@@ -1785,6 +1930,12 @@ esp_err_t EnterDisplaySleep()
     std::lock_guard<std::mutex> lock(s_panel_mutex);
     if (s_display_sleeping) {
         return ESP_OK;
+    }
+    if (unattended && Panel().FullCleanDue()) {
+        const esp_err_t err = RefreshCurrentScreenLocked(RefreshMode::kFull);
+        if (err != ESP_OK) {
+            ESP_LOGW(kTag, "Full clean before display sleep failed: %s", esp_err_to_name(err));
+        }
     }
     ESP_RETURN_ON_ERROR(SleepPanelLocked("display sleep"), kTag, "display sleep failed");
     ESP_LOGI(kTag, "Display entered sleep");
@@ -1868,6 +2019,11 @@ esp_err_t RecoverAfterLightSleep()
 bool IsRefreshInProgress()
 {
     return s_refresh_in_progress.load(std::memory_order_relaxed);
+}
+
+uint32_t ShownReaderPage()
+{
+    return s_shown_reader_page.load(std::memory_order_relaxed);
 }
 
 }  // namespace display_service

@@ -32,6 +32,9 @@
 #include "time_page_runtime.h"
 #include "topic_entries_page_interactions.h"
 #include "topic_entries_page_runtime.h"
+#include "books_page_interactions.h"
+#include "books_page_runtime.h"
+#include "reader_page_runtime.h"
 #include "topics_browse_page_interactions.h"
 #include "topics_browse_page_runtime.h"
 #include "transcription_retry_service.h"
@@ -1022,6 +1025,150 @@ ButtonResult HandleTopicsBrowseButtonEvent(const button_service::ButtonEventInfo
         default:
             return result;
     }
+}
+
+// --- Books page --------------------------------------------------------------
+
+esp_err_t ApplyBooksPageAndFooterDisplayState()
+{
+    const esp_err_t page_err = books_page_runtime::UpdateDisplayState();
+    if (page_err != ESP_OK && page_err != ESP_ERR_INVALID_STATE) {
+        return page_err;
+    }
+    const esp_err_t footer_err = footer_runtime::UpdateDisplayState();
+    if (footer_err != ESP_OK && footer_err != ESP_ERR_INVALID_STATE) {
+        return footer_err;
+    }
+    return page_err != ESP_OK ? page_err : footer_err;
+}
+
+void ApplyBooksPageStateUpdate(const display_service::RefreshRequest& refresh_request)
+{
+    (void)books_page_runtime::UpdateDisplayStateAndRequestRefresh(refresh_request);
+}
+
+void ApplyBooksFocusUpdate(const page_actions::FocusUpdateOutcome& outcome)
+{
+    if (!outcome.handled) {
+        return;
+    }
+    if (outcome.sync_footer_projection) {
+        footer_runtime::SetProjectionState(
+            books_page_runtime::BuildFooterProjectionState());
+    }
+    if (outcome.apply_page_state) {
+        const display_service::RefreshRequest refresh_request = {
+            .refresh_mode = display_service::RefreshMode::kPartial,
+            .scope = display_service::RefreshScope::kRegion,
+        };
+        if (outcome.sync_footer_projection) {
+            (void)ui_refresh_runtime::Schedule(ui_refresh_runtime::SurfaceKey::kBooksPage,
+                                               &ApplyBooksPageAndFooterDisplayState,
+                                               refresh_request);
+            return;
+        }
+        ApplyBooksPageStateUpdate(refresh_request);
+    }
+}
+
+ButtonResult ApplyBooksActivateResult(
+    const books_page_interactions::ActivateResult& activation)
+{
+    ButtonResult result = {};
+    if (!activation.handled) {
+        return result;
+    }
+
+    result.handled = true;
+    result.interaction_result = MakeConsumedResult(activation.play_activate_cue);
+
+    books_page_interactions::ActivateCallbacks callbacks = {};
+    callbacks.show_home = [&result]() {
+        result.footer_item = footer_runtime::FooterFocusItem::kHome;
+    };
+    callbacks.open_book = []() {
+        reader_page_runtime::OpenBook(books_page_runtime::FocusedBookFile());
+    };
+    books_page_interactions::ApplyPrimaryActivateResult(activation, callbacks);
+    if (result.footer_item != footer_runtime::FooterFocusItem::kNone) {
+        result.interaction_result.play_feedback = false;
+        result.interaction_result.feedback_cue = app_interaction::FeedbackCue::kNone;
+    }
+    return result;
+}
+
+FocusMoveResult ApplyBooksMoveResult(const page_actions::FocusMoveOutcome& outcome)
+{
+    FocusMoveResult result = {};
+    if (!outcome.handled) {
+        return result;
+    }
+    result.handled = true;
+    result.interaction_result = MakeConsumedResult(outcome.play_navigation_cue);
+    ApplyBooksFocusUpdate({
+        .handled = outcome.handled,
+        .apply_page_state = outcome.apply_page_state,
+        .sync_footer_projection = outcome.sync_footer_projection,
+    });
+    return result;
+}
+
+ButtonResult HandleBooksButtonEvent(const button_service::ButtonEventInfo& event)
+{
+    ButtonResult result = {};
+    if (!button_service::IsPrimaryButton(event.button)) {
+        return result;
+    }
+
+    switch (event.event) {
+        case button_service::ButtonEvent::kSingleClick:
+            return ApplyBooksActivateResult(
+                books_page_runtime::ActivateFocusedItem());
+        case button_service::ButtonEvent::kPressDown:
+        case button_service::ButtonEvent::kPressUp:
+        case button_service::ButtonEvent::kPressRepeat:
+        case button_service::ButtonEvent::kLongPressStart:
+        case button_service::ButtonEvent::kLongPressUp:
+            result.handled = true;
+            result.interaction_result.consumed = true;
+            return result;
+        case button_service::ButtonEvent::kDoubleClick:
+        default:
+            return result;
+    }
+}
+
+// --- Reader page -------------------------------------------------------------
+
+// Page turns are silent: a click on every page would be tiring over a whole book.
+FocusMoveResult TurnReaderPage(int delta, bool is_repeat)
+{
+    FocusMoveResult result = {};
+    result.handled = true;
+    result.interaction_result = MakeConsumedResult(false);
+    // Not a hold but a quick second press, which also sent its own press-down.
+    if (!is_repeat) {
+        reader_page_runtime::TurnPage(delta);
+    }
+    return result;
+}
+
+ButtonResult HandleReaderButtonEvent(const button_service::ButtonEventInfo& event)
+{
+    ButtonResult result = {};
+    result.handled = true;
+    const bool opens_menu = button_service::IsPrimaryButton(event.button) &&
+                            event.event == button_service::ButtonEvent::kSingleClick;
+    result.interaction_result = MakeConsumedResult(opens_menu);
+    if (opens_menu) {
+        reader_page_runtime::ShowMenu();
+    }
+    if (event.event == button_service::ButtonEvent::kLongPressStart &&
+        (event.button == button_service::ButtonId::kUp ||
+         event.button == button_service::ButtonId::kDown)) {
+        reader_page_runtime::TurnPagesWhileHeld(event.button);
+    }
+    return result;
 }
 
 // --- Topic entries page ------------------------------------------------------
@@ -2025,7 +2172,11 @@ ButtonResult GoBackFromScreen(display_service::ScreenId screen)
     switch (screen) {
         case display_service::ScreenId::kSettings:
         case display_service::ScreenId::kTopicsBrowse:
+        case display_service::ScreenId::kBooks:
             return BackToPage(FooterFocusItem::kHome);
+        case display_service::ScreenId::kReader:
+            reader_page_runtime::RequestBack();
+            return BackHandledInPlace();
         case display_service::ScreenId::kSettingsStorage:
         case display_service::ScreenId::kSettingsTodos:
         case display_service::ScreenId::kSettingsTopics:
@@ -2099,6 +2250,8 @@ footer_runtime::ProjectionState BuildFooterProjectionForScreen(display_service::
             return dashboard_page_runtime::BuildFooterProjectionState();
         case display_service::ScreenId::kTopicsBrowse:
             return topics_browse_page_runtime::BuildFooterProjectionState();
+        case display_service::ScreenId::kBooks:
+            return books_page_runtime::BuildFooterProjectionState();
         case display_service::ScreenId::kTopicEntries:
             return topic_entries_page_runtime::BuildFooterProjectionState();
         case display_service::ScreenId::kSummarize:
@@ -2143,6 +2296,9 @@ void ResetFocusForScreen(display_service::ScreenId screen)
             return;
         case display_service::ScreenId::kTopicsBrowse:
             topics_browse_page_runtime::ResetFocus();
+            return;
+        case display_service::ScreenId::kBooks:
+            books_page_runtime::ResetFocus();
             return;
         case display_service::ScreenId::kTopicEntries:
             topic_entries_page_runtime::ResetFocus();
@@ -2190,6 +2346,10 @@ FocusMoveResult MoveFocusForCurrentScreen(int delta, bool page_jump)
             return ApplyDashboardMoveResult(dashboard_page_runtime::MoveFocus(delta));
         case display_service::ScreenId::kTopicsBrowse:
             return ApplyTopicsBrowseMoveResult(topics_browse_page_runtime::MoveFocus(delta));
+        case display_service::ScreenId::kBooks:
+            return ApplyBooksMoveResult(books_page_runtime::MoveFocus(delta));
+        case display_service::ScreenId::kReader:
+            return TurnReaderPage(delta, page_jump);
         case display_service::ScreenId::kTopicEntries:
             return ApplyTopicEntriesMoveResult(topic_entries_page_runtime::MoveFocus(delta));
         case display_service::ScreenId::kSummarize:
@@ -2230,6 +2390,10 @@ ButtonResult HandleButtonEventForScreen(display_service::ScreenId screen,
             return HandleDashboardButtonEvent(event);
         case display_service::ScreenId::kTopicsBrowse:
             return HandleTopicsBrowseButtonEvent(event);
+        case display_service::ScreenId::kBooks:
+            return HandleBooksButtonEvent(event);
+        case display_service::ScreenId::kReader:
+            return HandleReaderButtonEvent(event);
         case display_service::ScreenId::kTopicEntries:
             return HandleTopicEntriesButtonEvent(event);
         case display_service::ScreenId::kSummarize:

@@ -56,7 +56,7 @@ onboarding, and a set of feature pages plus overlays) built on:
   toast, keyboard, carousel, scroll container, timeline list, sticky note, and
   the many list/menu/input widgets) plus the full page renderers (dashboard,
   onboarding, topics browse, topic entries, summarize, notes, todos, follow-up,
-  details, settings, wifi, time).
+  details, settings, wifi, time, books, reader).
 - A ported `sd_card` component for SDMMC/FATFS MicroSD access.
 - A `storage_service` component that owns app-facing MicroSD mount, format, and
   debug status policy.
@@ -78,6 +78,14 @@ onboarding, and a set of feature pages plus overlays) built on:
 - A `transcription_service` and a `summary_service` component that own the
   Gemini-backed transcription and summary flows respectively (these live in
   their own components, not inside `gemini_service`).
+- A `book_text` component with the serif reading fonts (accented Latin and
+  typographic punctuation, four sizes, four styles), UTF-8 decoding, and the
+  laid-out page type shared by the layout engine and the page renderer.
+- An `epub_engine` component that opens an EPUB, turns its chapters into styled
+  text, and lays out pages. Plain C++ with no ESP-IDF dependency beyond the ROM
+  inflate, so `components/epub_engine/test/run.sh` checks it on a PC.
+- A `book_service` component that owns the Books library on MicroSD, the open
+  book, and the saved reading positions.
 - A `topic_service` component that owns the voice-created topic registry (a
   single SD-JSON manifest, id-indexed so renaming/deleting a topic never
   requires rewriting recording sidecars) -- an orthogonal categorization axis
@@ -148,6 +156,7 @@ main/
   #   dashboard_page_*  onboarding_page_*  topics_browse_page_*
   #   topic_entries_page_*  summarize_page_*
   #   notes_page_*  todos_page_*  follow_up_page_*  details_page_*
+  #   books_page_*  reader_page_runtime (no focus, so no trio)
   #   settings_page_{runtime,coordinator,interactions}  wifi_page_*  time_page_*
   settings_page_interactions.h
   settings_page_interactions.cpp
@@ -167,12 +176,15 @@ components/
   audio_hal/
   axp2101/
   board/
+  book_service/
+  book_text/
   button_service/
   design_tokens/
   device_sleep_service/
   display_service/
   epaper_panel/
   epaper_ui/
+  epub_engine/
   feedback_service/
   gemini_service/
   i2c_device/
@@ -205,6 +217,7 @@ docs/
   gemini-service.md
   waveshare-epaper-hardware-spec.md
 scripts/
+  generate_book_fonts.py
   generate_epaper_assets_common.py
   generate_epaper_footer_icons.py
   generate_epaper_fonts.py
@@ -319,6 +332,11 @@ Screens (`ScreenId`):
   primitive and `timeline_format` (the "Today"/absolute-date labels).
 - `kDetails` — a single recording's details with an entered transcript scroll
   container.
+- `kBooks` — the books on MicroSD, a flat list like `kTopicsBrowse`.
+- `kReader` — a page of the open book. It draws neither the status bar nor the
+  footer and has no focus: UP/DOWN turn pages, FN opens a select modal
+  (chapters, text size) and `ACTION` goes back to `kBooks`. See
+  [Reading books](#reading-books).
 - `kSettings` (WiFi/AP toggles, Format SD, "Manual" onboarding), `kWifi`,
   `kTime`, `kLockScreen`.
 
@@ -343,24 +361,43 @@ Navigation, lock/unlock, wake and large-overlay dismissal request
 | --- | --- |
 | Normal screen change | One partial update, no flash |
 | Clean budget spent (partials since the last clean, see below) | `RefreshQuickClean()`: inverse of the new frame, then the new frame, both with the partial waveform (one flash) |
-| Quick-clean limit reached since the last full refresh | Full waveform |
 
 The user picks the limits in Settings → Display. `display_service` owns the
 `RefreshProfile`, persists it in NVS (`display`/`profile`) and hands the panel an
 `EpaperCleanPolicy`; it applies from the next refresh:
 
-| Profile | Partials before a transition cleans | Hard ceiling | Quick cleans before a full waveform |
+| Profile | Partials before a transition cleans | Hard ceiling | Quick cleans before a full waveform is due |
 | --- | --- | --- | --- |
 | Fast | 16 | 40 | 10 |
 | Balanced (default) | 8 | 20 | 10 |
 | Crisp | 0 (every transition) | 10 | 30 |
+| Experimental | 6 | 12 | 5 |
 
 Every partial counts, including focus moves. Partials that stay on one screen
 (scrolling, focus moves) never flash until the hard ceiling, which triggers a
-quick clean. A profile changes how often the panel cleans, not how fast one
-update runs. `RefreshMode::kFull` is the
-slow, many-flash waveform and is reserved for boot, shutdown, light-sleep entry
-and the Wi-Fi page's manual refresh.
+quick clean. An update whose frame matches the glass is skipped and counts for
+nothing. `RefreshMode::kFull` is the
+slow, many-flash waveform and is reserved for boot, shutdown, light-sleep entry,
+display sleep after inactivity when the last column says it is due, and the Wi-Fi
+page's manual refresh. It never runs during use, except to recover from a failed
+refresh. So a long session without a 3-minute pause goes without one; its quick
+cleans drive every pixel away and back, which is expected to be balanced, but
+slow build-up over such a session has not been measured.
+
+Fast, Balanced and Crisp change how often the panel cleans, not how fast one
+update runs. Experimental also shortens the update: `EpaperPanel` writes
+`kEpaperQuickPartialWaveform` to the controller (`0x32`, volatile) and triggers
+partials with `0xCF`, which skips reloading the built-in waveform. Expected busy
+time is about 0.36 s against 0.51 s (reported for the same panel type, not yet
+measured on this board). Its rules:
+
+- Cleans and full refreshes always use the built-in waveforms. Going back to
+  them after a custom one takes a panel reset (no visible effect).
+- The first partial after any reset or wake uses the built-in waveform.
+- The table has fixed timing, so it does not adapt to temperature, and it never
+  sets drive voltages. Never send `0x30`: it programs the panel's permanent memory.
+- If a refresh fails, `display_service` returns to Balanced until the next
+  restart (or a new choice) and redraws with the full waveform.
 
 ### Overlay refresh suppression
 
@@ -371,7 +408,7 @@ refresh request, keyed by a `SurfaceKey` (`kOverlay`, `kLockScreen`,
 `kStatusBar`, `kFooter`, and one key per page: `kSettingsPage`, `kWifiPage`,
 `kTimePage`, `kDashboardPage`, `kTopicsBrowsePage`, `kTopicEntriesPage`,
 `kSummarizePage`, `kNotesPage`, `kTodosPage`, `kFollowUpPage`, `kDetailsPage`,
-`kOnboardingPage`). The worker
+`kOnboardingPage`, `kBooksPage`, `kReaderPage`). The worker
 coalesces pending work per surface and issues at most one screen (underlay)
 refresh and one overlay refresh per drain.
 
@@ -395,6 +432,10 @@ watchdog. Background events (clock ticks, Wi-Fi/scan updates, battery changes)
 therefore keep their contracts in sync without forcing a visible underlay
 rebuild while the user is busy inside an overlay. Auto-dismiss toasts do not
 capture input, so they never suppress underlay refreshes.
+
+The reader has a rule of its own in the same place: status-bar and footer
+refreshes are dropped while `kReader` is on screen, since it draws neither and a
+clock tick would otherwise redraw the page someone is reading.
 
 Invariant: every `SurfaceKey` must map to a distinct slot in `ui_refresh_runtime`
 (`SurfaceIndex` plus `kSurfaceCount`). A missing `SurfaceIndex` case silently
@@ -812,6 +853,37 @@ Auto-sleep is blocked while `playback_service::IsPlaying()`, since the
 Details page's play action does not touch recording state and the
 inactivity timer would otherwise keep counting through the clip.
 
+## Reading Books
+
+`book_service` runs all slow work (card access, unpacking, layout) on its own
+task and reports back with events; nothing heavy runs on `input_callbacks`.
+
+1. **Books list.** `ShowBooksScreen` calls `RefreshLibrary()` on every visit. The
+   task lists `/books`, reads the title of files it has not seen, and publishes
+   an immutable `Library`. Titles are cached in `books/.folloup/titles.txt`.
+2. **Opening.** The list stays on screen until the first page is laid out, then
+   `kBookOpened` moves to `kReader`. That is one panel update instead of two.
+   Leaving Books meanwhile cancels it (`reader_page_runtime::Leave`).
+3. **Pages.** `ReadingSession` holds one content file of the book in PSRAM, as text plus
+   style runs, with the offset at which each page starts. A turn builds a
+   `PageContent`, which `display_service` shares by pointer, and requests a
+   `kTransition` refresh so the ghosting budget applies as on other pages.
+   Positions are (section, text offset), so they survive a text size change.
+   A held rocker polls the key (`TurnPagesWhileHeld`) and asks for the next page
+   only once `display_service::ShownReaderPage()` reports the last one, so no turns
+   queue up behind the panel. Those pages use `kPartial`; the `kTransition` on
+   release runs the clean, unless the panel's own `max_partials` came first.
+4. **Saving.** The position goes to `books/.folloup/<name hash>.txt` 3 s after
+   the last turn, on leaving the book, and at shutdown. Text size and the last
+   read book are in `settings.txt` beside it.
+
+Card reads go through `storage_service::RunStreamIo` in stretches of at most
+64 KB, so a take being recorded is never kept off the card for long, and through
+an internal DMA buffer, because SDMMC cannot transfer into PSRAM. The task and
+that buffer (8 KB of internal RAM each) are only allocated on the first visit to Books.
+
+A finished transcript does not open over a book (`OpenFinishedTranscript`).
+
 ## Task Mapping
 
 App-owned FreeRTOS tasks use the shared mapping in
@@ -840,13 +912,14 @@ On single-core builds, the shared task config maps the app core back to CPU0.
 | `wifi_callbacks` | `wifi_service` | 3 | CPU0 | App-facing Wi-Fi event delivery outside ESP event callbacks. |
 | `storage_service` | `storage_service` | 2 | CPU1 | Long-running SD operations such as format. |
 | `timezone_sync` | `timezone_service` | 2 | CPU0 | SNTP sync, system-time update, and RTC writeback. |
+| `books` | `book_service` | 2 | CPU1 | Lists, unpacks and lays out books. Below display, UI and the recording writer, so a long chapter never holds up a button press or costs a take. |
 | `transcribe_retry` | `transcription_retry_service` | 2 | CPU1 | One-shot batch that transcribes queued recordings (offline, temporarily failed, or queued by the user), re-armed by a backoff timer while any are pending. Runs on its own task rather than `gemini_service`'s shared worker: it blocks waiting on a transcription result that is itself queued onto that same worker, which would otherwise never get a turn to run. |
 
 Stack sizes passed to `xTaskCreatePinnedToCore` are **bytes** in ESP-IDF, even
 though many constants here are still named `...StackWords`. `input_callbacks`
 runs whatever an input triggers, including saving a take and starting its
 transcription, so it has 8 KB; `gemini_worker` runs TLS and the transcript
-save on 10 KB. These two, `clip_txcribe` and `transcribe_retry` log each new
+save on 10 KB. These two, `clip_txcribe`, `transcribe_retry` and `books` log each new
 stack low through `followup_stack_monitor.h` (`StackMonitor` tag).
 
 Transcription attempts are counted on SD before they start
@@ -1232,6 +1305,11 @@ the change.
 - avoid progress-checkpoint UI churn during format; the current product flow
   shows a single "Formatting in progress. Please wait..." modal until the
   operation completes with success or error
+- share the card over USB ("OTG" mode). The chip's single USB PHY is switched
+  from the serial port to TinyUSB for this, and TinyUSB doesn't switch it back.
+  `usb_storage_backend::ReturnPortToSerial()` does, on leaving the mode and once
+  early at boot: the switch survives a restart, and without it the board can't be
+  flashed until its power is cut
 - log mount status, total/free bytes, and a small root directory preview
 - write/read `/sdcard/SDPROBE.TXT` once as a bring-up probe
 
@@ -1326,9 +1404,10 @@ future product requirement explicitly asks for it.
 
 The first display update must use `RefreshFullBase()` so the SSD1677 current
 (`0x24`) and previous (`0x26`) RAM planes are seeded. Per-interaction updates call
-`RefreshChangedRegion()`, which diffs the freshly rendered framebuffer against the
-retained shadow and, only if something changed, drives a whole-screen partial via
-`RefreshPartialFullScreen()`. The differential waveform physically moves only the
+`RefreshPartialFullScreen()`, which diffs the freshly rendered framebuffer against the
+retained shadow and, only if something changed, drives a whole-screen partial. An unchanged
+frame is skipped and does not count toward the ghosting budget; the first update after a
+panel sleep or a failed update is never skipped. The differential waveform physically moves only the
 pixels that differ, so a whole-screen partial still updates just the changed element
 with no flash. If partial refresh is requested before a base image exists, after
 sleep/timeout, or after the partial-refresh limit, the driver falls back to
@@ -1610,6 +1689,9 @@ app / integration code
   -> device_sleep_service
   -> storage_service
        -> sd_card -> ESP-IDF SDMMC/FATFS drivers
+  -> book_service
+       -> epub_engine -> book_text
+       -> storage_service
   -> recording_service
        -> board (GetAudioCodec)
        -> audio_hal -> ESP-IDF I2S/I2C drivers
@@ -1622,6 +1704,7 @@ app / integration code
        -> playback_service
        -> system_sound_service
   -> display_service
+       -> epaper_ui -> book_text
        -> epaper_panel -> ESP-IDF SPI/GPIO drivers
   -> imu_service
        -> qmi8658 -> ESP-IDF I2C driver

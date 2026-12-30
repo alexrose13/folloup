@@ -23,6 +23,7 @@ enum class NavigationScope : uint8_t {
     kSettingsStorage,
     kSettingsTodos,
     kSettingsTopics,
+    kBooks,
 };
 
 enum class NavigationItemSection : uint8_t {
@@ -45,6 +46,7 @@ enum class NavigationItemSection : uint8_t {
     kSettingsStoragePageControls,
     kSettingsTodosPageControls,
     kSettingsTopicsPageControls,
+    kBooksPageControls,
 };
 
 enum class NavigationItemRole : uint8_t {
@@ -105,6 +107,7 @@ enum class NavigationItemRole : uint8_t {
     kOnboardingPageClose,
     kOnboardingPagePrev,
     kOnboardingPageNext,
+    kBooksPageRow,
 };
 
 struct NavigationItemDescriptor {
@@ -140,6 +143,7 @@ NavigationModel BuildFollowUpPageNavigationModel(int timeline_group_count);
 // have no transcript yet); when false the page has just the Back button.
 NavigationModel BuildDetailsPageNavigationModel(bool with_transcribe = false);
 NavigationModel BuildOnboardingPageNavigationModel();
+NavigationModel BuildBooksPageNavigationModel(int book_count);
 
 }  // namespace page_navigation
 

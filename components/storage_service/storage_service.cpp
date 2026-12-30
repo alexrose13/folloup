@@ -891,6 +891,11 @@ esp_err_t RequestExitUsbMode()
     return QueueRequest(Operation::kExitUsbMode);
 }
 
+void RestoreSerialPort()
+{
+    usb_storage_backend::ReturnPortToSerial();
+}
+
 bool IsUsbModeActive()
 {
     std::lock_guard<std::mutex> lock(s_state_mutex);

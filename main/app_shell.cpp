@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "app_state_service.h"
+#include "book_service.h"
+#include "books_page_runtime.h"
 #include "button_input_runtime.h"
 #include "button_service.h"
 #include "device_sleep_service.h"
@@ -34,6 +36,7 @@
 #include "power_key_runtime.h"
 #include "power_service.h"
 #include "project_assets.h"
+#include "reader_page_runtime.h"
 #include "recording_session_service.h"
 #include "recording_service.h"
 #include "sdkconfig.h"
@@ -217,6 +220,7 @@ esp_err_t SyncWifiPageState(bool request_refresh_if_active)
 
 esp_err_t ShowHomeScreen(display_service::RefreshMode refresh_mode)
 {
+    reader_page_runtime::Leave();
     SyncStatusBarState("show_home_screen");
     page_input_runtime::ResetFocusForScreen(display_service::ScreenId::kHome);
     footer_runtime::SetLayoutState(FooterLayoutForScreen(display_service::ScreenId::kHome));
@@ -427,6 +431,61 @@ void HandleTopicEntriesBackIfRequested()
     const esp_err_t err = ShowTopicsBrowseScreen(display_service::RefreshMode::kTransition);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGW(kTag, "Topic entries back navigation failed: %s", esp_err_to_name(err));
+    }
+}
+
+esp_err_t ShowBooksScreen(display_service::RefreshMode refresh_mode)
+{
+    reader_page_runtime::Leave();
+    SyncStatusBarState("show_books_screen");
+    page_input_runtime::ResetFocusForScreen(display_service::ScreenId::kBooks);
+    footer_runtime::SetLayoutState(FooterLayoutForScreen(display_service::ScreenId::kBooks));
+    footer_runtime::SetProjectionState(
+        page_input_runtime::BuildFooterProjectionForScreen(display_service::ScreenId::kBooks));
+    const esp_err_t footer_err = footer_runtime::UpdateDisplayState();
+    if (footer_err != ESP_OK && footer_err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(kTag, "Footer sync before books screen failed: %s", esp_err_to_name(footer_err));
+    }
+    const esp_err_t books_err = books_page_runtime::UpdateDisplayState();
+    if (books_err != ESP_OK && books_err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(kTag, "Books page sync before show failed: %s", esp_err_to_name(books_err));
+    }
+    // Picks up books added or removed since the last visit; HandleBookEvent shows any change.
+    const esp_err_t library_err = book_service::RefreshLibrary();
+    if (library_err != ESP_OK) {
+        ESP_LOGW(kTag, "Book list refresh failed: %s", esp_err_to_name(library_err));
+    }
+    return display_service::SetCurrentScreen(display_service::ScreenId::kBooks, refresh_mode,
+                                             "show_books_screen");
+}
+
+// Switches from the Books list to the page once the chosen book is ready.
+void ShowReaderScreenIfOpened()
+{
+    if (!reader_page_runtime::ConsumeOpened()) {
+        return;
+    }
+    if (display_service::GetCurrentScreen() != display_service::ScreenId::kBooks) {
+        reader_page_runtime::Leave();
+        return;
+    }
+    (void)reader_page_runtime::UpdateDisplayState();
+    const esp_err_t err = display_service::SetCurrentScreen(
+        display_service::ScreenId::kReader, display_service::RefreshMode::kTransition,
+        "show_reader_screen");
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(kTag, "Show reader screen failed: %s", esp_err_to_name(err));
+    }
+}
+
+void HandleReaderBackIfRequested()
+{
+    if (!reader_page_runtime::ConsumePendingBack()) {
+        return;
+    }
+    const esp_err_t err = ShowBooksScreen(display_service::RefreshMode::kTransition);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(kTag, "Reader back navigation failed: %s", esp_err_to_name(err));
     }
 }
 
@@ -859,6 +918,13 @@ bool HandleDashboardMenuItem(int menu_index, void*)
         }
         return true;
     }
+    if (menu_index == static_cast<int>(epaper_ui::DashboardMenuItem::kBooks)) {
+        const esp_err_t err = ShowBooksScreen(display_service::RefreshMode::kTransition);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(kTag, "Show books screen failed: %s", esp_err_to_name(err));
+        }
+        return true;
+    }
     return false;
 }
 
@@ -983,6 +1049,7 @@ void HandleRecordingEvent(const recording_service::Event& event, void*)
              static_cast<unsigned>(event.ui_state.input_level_percent));
 
     recording_session_service::HandleRecordingEvent(event);
+    reader_page_runtime::SetRecording(event.ui_state.recording);
 
     const esp_err_t footer_err =
         s_startup_complete.load(std::memory_order_relaxed)
@@ -1014,11 +1081,12 @@ void HandleTranscriptionEvent(const transcription_service::Event& event, void*)
 
 // A finished recording opens straight to its transcript. Back returns Home, since no list led
 // here. Runs on the input task, like every other navigation, and stays out of the way when the
-// user has moved on to something the page would cover.
+// user has moved on to something the page would cover, an open book included.
 void OpenFinishedTranscript(const std::string& recording_id)
 {
     if (!s_startup_complete.load(std::memory_order_relaxed) || lock_screen_runtime::IsActive() ||
-        overlay_runtime::IsInputCaptured() ||
+        overlay_runtime::IsInputCaptured() || reader_page_runtime::IsOpening() ||
+        display_service::GetCurrentScreen() == display_service::ScreenId::kReader ||
         device_sleep_service::GetSnapshot().runtime.stage !=
             device_sleep_service::Stage::kAwake ||
         recording_session_service::GetSnapshot().phase !=
@@ -1069,6 +1137,7 @@ void HandleRecordingSessionEvent(const recording_session_service::Event& event, 
             time_page_runtime::ClearPendingSelectModal();
             settings_todos_page_runtime::ClearPendingSelectModal();
             display_mode_runtime::ClearPendingSelectModal();
+            reader_page_runtime::ClearPendingSelectModal();
             const esp_err_t err =
                 overlay_runtime::ShowSelectModal(BuildRecordingTagSelectModalState());
             FlushOverlayFeedback();
@@ -1415,10 +1484,8 @@ void HandleWifiEvent(const wifi_service::Event& event, void*)
     // itself: gemini_service's `ready` flag stays true across a disconnect/reconnect.
     transcription_retry_service::SetNetworkConnected(event.ui_state.connected);
 
-    // Region scope, not screen scope. Wi-Fi events fire during and right after the page
-    // transition, and a screen-scope partial re-inits the panel and drives it whatever the
-    // content -- landing a second, weaker drive on top of a page the transition already
-    // rendered correctly. RefreshChangedRegion compares against the glass first and does
+    // Region scope. Wi-Fi events fire during and right after the page transition, on top of a
+    // page the transition already rendered correctly. RefreshPartialFullScreen compares against the glass first and does
     // nothing when only the status bar's own pixels are unchanged.
     const esp_err_t status_bar_err =
         s_startup_complete.load(std::memory_order_relaxed)
@@ -1448,6 +1515,7 @@ void ClearPendingSelectModals()
     settings_todos_page_runtime::ClearPendingSelectModal();
     display_mode_runtime::ClearPendingSelectModal();
     details_page_runtime::ClearPendingSelectModal();
+    reader_page_runtime::ClearPendingSelectModal();
 }
 
 void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
@@ -1470,6 +1538,8 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
                 overlay_result.select_modal_selected_index) &&
             !display_mode_runtime::HandleSelectModalSubmit(
                 overlay_result.select_modal_selected_index) &&
+            !reader_page_runtime::HandleSelectModalSubmit(
+                overlay_result.select_modal_selected_index) &&
             !settings_todos_page_runtime::HandleSelectModalSubmit(
                 overlay_result.select_modal_selected_index) &&
             !settings_topics_page_runtime::HandleItemActionSelection(
@@ -1480,6 +1550,7 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
                 overlay_result.select_modal_selected_index);
         }
         ShowDetailsScreenIfRequested();
+        HandleReaderBackIfRequested();
     }
     if (overlay_result.select_modal_cancelled) {
         ClearPendingSelectModals();
@@ -1513,6 +1584,9 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
         xTaskNotifyGive(s_shutdown_task);
     }
     if (overlay_result.consumed) {
+        // Moving through a list, a menu or a book is activity too: without this the screen falls
+        // asleep under someone who only uses the rocker, and the rocker can't wake it.
+        device_sleep_runtime::NotifyUserActivity();
         return;
     }
 
@@ -1580,6 +1654,7 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
         ShowSettingsSubPageIfRequested();
         ShowTopicEntriesScreenIfRequested();
         HandleTopicEntriesBackIfRequested();
+        HandleReaderBackIfRequested();
         FlushOverlayFeedback();
         return;
     }
@@ -1671,6 +1746,7 @@ void ShutdownTask(void*)
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         ESP_LOGW(kTag, "Shutdown request accepted; waiting for power button release settle");
         PlayFeedback(feedback_service::FeedbackEvent::kShutdown);
+        book_service::SaveSoon();
         vTaskDelay(kPowerButtonReleaseSettleDelay);
         status_bar_runtime::SetShutdownIndicatorVisible(true);
         const esp_err_t status_bar_err = status_bar_runtime::UpdateDisplayStateAndRefreshNow(
@@ -1906,6 +1982,46 @@ void InitTopicService()
     }
 }
 
+// Called on book_service's task. Screen changes go to the input task like every other one.
+void HandleBookEvent(book_service::Event event)
+{
+    const char* failure = nullptr;
+    switch (event) {
+        case book_service::Event::kLibraryChanged: {
+            const esp_err_t err = books_page_runtime::SyncFromLibrary(true);
+            if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+                ESP_LOGW(kTag, "Books page update failed: %s", esp_err_to_name(err));
+            }
+            return;
+        }
+        case book_service::Event::kBookOpened:
+            InputCallbackDispatcher::GetInstance().Dispatch([]() { ShowReaderScreenIfOpened(); });
+            return;
+        case book_service::Event::kPageChanged:
+            reader_page_runtime::SyncPage();
+            return;
+        case book_service::Event::kCardError:
+            failure = "Can't read the SD card";
+            break;
+        case book_service::Event::kBookDamaged:
+            failure = "This book can't be opened";
+            break;
+        case book_service::Event::kBookCopyProtected:
+            failure = "This book is copy-protected";
+            break;
+        case book_service::Event::kBookHasNoText:
+            failure = "No text in this book";
+            break;
+    }
+    (void)reader_page_runtime::ConsumeOpened();
+    const esp_err_t err =
+        overlay_runtime::ShowToastForDuration(BuildToast(failure, EmbeddedIconId::kClose), 2500);
+    FlushOverlayFeedback();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(kTag, "Show reader failure toast failed: %s", esp_err_to_name(err));
+    }
+}
+
 void InitGeminiService()
 {
     gemini_service::SetEventHandler(HandleGeminiEvent, nullptr);
@@ -2098,6 +2214,7 @@ void InitDeviceSleepRuntime()
 void Run()
 {
     ESP_ERROR_CHECK(power_service::EnablePowerHold());
+    storage_service::RestoreSerialPort();
     ConfirmPendingOtaImage();
     ESP_ERROR_CHECK(power_service::Init());
     power_service::LogDebugStatus();
@@ -2126,6 +2243,7 @@ void Run()
     InitTimezoneService();
     InitRecordingArchiveService();
     InitTopicService();
+    reader_page_runtime::Init(HandleBookEvent);
     InitWifiService();
     InitRecordingService();
     InitTranscriptionService();

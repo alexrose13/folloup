@@ -4,12 +4,13 @@ idf_component_register(
          "select_item.cpp" "select_list.cpp" "render_utils.cpp" "generated_epaper_fonts.cpp"
          "bitmap_font.cpp" "font_renderer.cpp" "settings_storage_page.cpp" "settings_todos_page.cpp"
          "settings_topics_page.cpp" "topics_browse_page.cpp" "topic_entries_page.cpp"
+         "books_page.cpp" "reader_page.cpp"
     INCLUDE_DIRS "include"
-    REQUIRES design_tokens project_assets
+    REQUIRES book_text design_tokens project_assets
 )
 
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
 
 # Per-pixel drawing loops. The project builds at -Og, which leaves every pixel write as a
-# chain of real calls. Limited to this leaf file so page renderers keep their stack frames.
-set_source_files_properties("render_utils.cpp" PROPERTIES COMPILE_OPTIONS "-O2")
+# chain of real calls. Limited to these leaf files so page renderers keep their stack frames.
+set_source_files_properties("render_utils.cpp" "reader_page.cpp" PROPERTIES COMPILE_OPTIONS "-O2")

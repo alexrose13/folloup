@@ -89,6 +89,10 @@ esp_err_t RequestFormatSdCard();
 // (ESP_ERR_NOT_FOUND) when no USB cable is attached -- there is no host to hand it to.
 esp_err_t RequestEnterUsbMode();
 esp_err_t RequestExitUsbMode();
+
+// Call once early at boot. A restart during USB mode leaves the USB port with the storage mode,
+// and the serial port used for flashing stays missing until it is given back.
+void RestoreSerialPort();
 bool IsUsbModeActive();
 const char* MountPoint();
 const char* ModeName(Mode mode);

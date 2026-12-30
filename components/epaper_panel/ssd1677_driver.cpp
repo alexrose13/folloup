@@ -22,6 +22,9 @@ constexpr const char* kTag = "Ssd1677";
 // in 0x21 by a preceding full refresh would carry into the next partial.
 constexpr uint8_t kDisplayUpdateCtrl2Full = 0xF7;
 constexpr uint8_t kDisplayUpdateCtrl2Partial = 0xFF;
+// 0xFF without the "load temperature" and "load waveform" steps, so the table written with 0x32
+// stays in effect.
+constexpr uint8_t kDisplayUpdateCtrl2PartialCustom = 0xCF;
 // Fast full refresh: 0xD7 drops the "load temperature from sensor" bit that 0xF7 sets, so
 // the value forced into the temperature register (0x1A) below picks the fast OTP waveform.
 constexpr uint8_t kDisplayUpdateCtrl2Fast = 0xD7;
@@ -69,6 +72,8 @@ esp_err_t EpaperPanel::SetCursor(uint16_t x_start, uint16_t y_start)
 esp_err_t EpaperPanel::InitFull(bool fast)
 {
     vTaskDelay(pdMS_TO_TICKS(10));
+    loaded_waveform_ = nullptr;
+    built_in_partial_ran_ = false;
     ESP_RETURN_ON_ERROR(HardwareReset(), kTag, "hardware reset failed");
     ESP_RETURN_ON_ERROR(ReadBusy(), kTag, "busy wait before software reset failed");
     ESP_RETURN_ON_ERROR(SendCommand(0x12), kTag, "software reset command failed");
@@ -187,11 +192,12 @@ esp_err_t EpaperPanel::TurnOnDisplayFast()
     return ESP_OK;
 }
 
-esp_err_t EpaperPanel::TurnOnDisplayPart()
+esp_err_t EpaperPanel::TurnOnDisplayPart(bool custom_waveform)
 {
     const int64_t start_us = esp_timer_get_time();
     ESP_RETURN_ON_ERROR(SendCommand(0x22), kTag, "partial update control command failed");
-    ESP_RETURN_ON_ERROR(SendData(kDisplayUpdateCtrl2Partial), kTag, "partial update control 2 data failed");
+    ESP_RETURN_ON_ERROR(SendData(custom_waveform ? kDisplayUpdateCtrl2PartialCustom
+                                                 : kDisplayUpdateCtrl2Partial), kTag, "partial update control 2 data failed");
     ESP_RETURN_ON_ERROR(SendCommand(0x20), kTag, "partial master activation command failed");
     ESP_RETURN_ON_ERROR(ReadBusy(), kTag, "busy wait after partial update failed");
     metrics_.trigger_us = esp_timer_get_time() - start_us;
@@ -257,8 +263,28 @@ esp_err_t EpaperPanel::ResumeFromSleep()
     return ESP_OK;
 }
 
+esp_err_t EpaperPanel::SelectPartialWaveform(const EpaperPartialWaveform* waveform)
+{
+    if (waveform == loaded_waveform_) {
+        return ESP_OK;
+    }
+    if (waveform == nullptr) {
+        // Other drivers for this controller report that only a reset reliably brings the
+        // built-in waveform back after a 0x32 write. The image stays on the glass, and the
+        // caller rewrites both RAM planes.
+        return InitFull(false);
+    }
+    // 0x32 is a volatile register. Never send 0x30, which programs the panel's permanent memory.
+    ESP_RETURN_ON_ERROR(SendCommandWithData(0x32, waveform->table, sizeof(waveform->table)),
+                        kTag, "waveform write failed");
+    ESP_RETURN_ON_ERROR(ReadBusy(), kTag, "busy wait after waveform write failed");
+    loaded_waveform_ = waveform;
+    return ESP_OK;
+}
+
 esp_err_t EpaperPanel::DrivePartial(const uint8_t* previous_image, bool invert_previous,
-                                    const uint8_t* current_image, bool invert_current)
+                                    const uint8_t* current_image, bool invert_current,
+                                    const EpaperPartialWaveform* waveform)
 {
     // Whole-screen partial. Windowed/region partial is NOT possible on this SSD1677: the
     // activation drives the WHOLE panel from 0x24, the RAM window registers only scope
@@ -266,8 +292,8 @@ esp_err_t EpaperPanel::DrivePartial(const uint8_t* previous_image, bool invert_p
     // write leaves previously-touched regions outside the window re-energizing stale
     // content. So both RAM planes are rewritten in full every cycle. The partial waveform
     // still physically moves only the pixels where 0x24 != 0x26, so the update shows just
-    // the changed element with no full-screen flash. (RefreshChangedRegion does the pixel
-    // diff and skips this call entirely when nothing changed.)
+    // the changed element with no full-screen flash. (RefreshPartialFullScreen compares the
+    // frames first and skips this call entirely when nothing changed.)
     //
     // RAM addressing matches DisplayFullBase: data-entry mode 0x01 decrements Y from a
     // top-corner cursor, so framebuffer row r lands on gate line (height-1-r). The window
@@ -275,6 +301,7 @@ esp_err_t EpaperPanel::DrivePartial(const uint8_t* previous_image, bool invert_p
     const uint16_t window_x_end = static_cast<uint16_t>(width_ - 1);
     const uint16_t window_y_start = static_cast<uint16_t>(height_ - 1);
 
+    ESP_RETURN_ON_ERROR(SelectPartialWaveform(waveform), kTag, "waveform selection failed");
     ESP_RETURN_ON_ERROR(InitPartial(), kTag, "partial init failed");
 
     // OLD (0x26): rewrite the full glass shadow so untouched regions are not re-energized.
@@ -291,7 +318,11 @@ esp_err_t EpaperPanel::DrivePartial(const uint8_t* previous_image, bool invert_p
     ESP_RETURN_ON_ERROR(SendCommand(0x24), kTag, "write partial current image command failed");
     ESP_RETURN_ON_ERROR(WriteBytes(current_image, config_.buffer_len, invert_current),
                         kTag, "write partial current image failed");
-    return TurnOnDisplayPart();
+    ESP_RETURN_ON_ERROR(TurnOnDisplayPart(waveform != nullptr), kTag, "partial drive failed");
+    if (waveform == nullptr) {
+        built_in_partial_ran_ = true;
+    }
+    return ESP_OK;
 }
 
 esp_err_t EpaperPanel::RefreshPartialFullScreen()
@@ -300,6 +331,14 @@ esp_err_t EpaperPanel::RefreshPartialFullScreen()
         return ESP_ERR_INVALID_STATE;
     }
     ResetMetrics();
+    // Nothing to move: the drive would cost its full time and one step of the ghosting budget
+    // for no visible change. Only when the glass is known to show the retained frame, so a wake
+    // or a failed update always gets its drive.
+    if (state_ == EpaperPanelState::kActive && base_image_initialized_ && glass_image_known_ &&
+        !wake_refresh_pending_ &&
+        memcmp(framebuffer_, previous_framebuffer_, static_cast<size_t>(config_.buffer_len)) == 0) {
+        return ESP_OK;
+    }
     ESP_RETURN_ON_ERROR(ResumeFromSleep(), kTag, "resume failed");
 
     // A differential update only drives pixels where 0x24 != 0x26, so everything that did
@@ -310,7 +349,11 @@ esp_err_t EpaperPanel::RefreshPartialFullScreen()
         return RefreshQuickClean();
     }
 
-    ESP_RETURN_ON_ERROR(DrivePartial(previous_framebuffer_, false, framebuffer_, false),
+    // Straight after a reset a custom waveform leaves the background rough and grey on this
+    // panel type, so the first partial then uses the built-in one.
+    const EpaperPartialWaveform* waveform =
+        built_in_partial_ran_ ? partial_waveform_.load(std::memory_order_relaxed) : nullptr;
+    ESP_RETURN_ON_ERROR(DrivePartial(previous_framebuffer_, false, framebuffer_, false, waveform),
                         kTag, "partial display update failed");
     CopyFramebufferToPrevious();
     wake_refresh_pending_ = false;
@@ -326,7 +369,7 @@ esp_err_t EpaperPanel::RefreshQuickClean()
     }
     ResetMetrics();
     ESP_RETURN_ON_ERROR(ResumeFromSleep(), kTag, "resume failed");
-    if (RequiresBaseRefresh() || quick_clean_count_ >= clean_policy_.load(std::memory_order_relaxed)->quick_cleans_before_full) {
+    if (RequiresBaseRefresh()) {
         return RefreshFullBase();
     }
 
@@ -334,9 +377,9 @@ esp_err_t EpaperPanel::RefreshQuickClean()
     // all of them are re-driven to full contrast. Driving each pixel away and back, rather
     // than pushing it further the way it already sits, also keeps the drive balanced.
     glass_image_known_ = false;
-    ESP_RETURN_ON_ERROR(DrivePartial(previous_framebuffer_, false, framebuffer_, true),
+    ESP_RETURN_ON_ERROR(DrivePartial(previous_framebuffer_, false, framebuffer_, true, nullptr),
                         kTag, "quick clean inverse drive failed");
-    ESP_RETURN_ON_ERROR(DrivePartial(framebuffer_, true, framebuffer_, false),
+    ESP_RETURN_ON_ERROR(DrivePartial(framebuffer_, true, framebuffer_, false, nullptr),
                         kTag, "quick clean image drive failed");
     CopyFramebufferToPrevious();
     glass_image_known_ = true;
@@ -350,27 +393,6 @@ esp_err_t EpaperPanel::RefreshQuickClean()
 esp_err_t EpaperPanel::RefreshTransition()
 {
     return NeedsGhostingFlush() ? RefreshQuickClean() : RefreshPartialFullScreen();
-}
-
-esp_err_t EpaperPanel::RefreshChangedRegion()
-{
-    if (framebuffer_ == nullptr || previous_framebuffer_ == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    // Skip when nothing changed; otherwise drive a whole-screen partial. Proven on
-    // this SSD1677 panel (empirically, via the datasheet, and via a from-scratch
-    // isolation test): the activation drives the WHOLE panel from 0x24, the window
-    // registers only scope RAM writes (not the drive), and there is no register to
-    // limit the drive to a window. So a windowed 0x24 write leaves previously-touched
-    // regions outside the new window re-energizing stale content. Only a full 0x24
-    // write is coherent. The partial waveform still moves only the pixels where
-    // 0x24 != 0x26, so this updates just the changed element with no full-screen flash.
-    if (memcmp(framebuffer_, previous_framebuffer_,
-               static_cast<size_t>(config_.buffer_len)) == 0) {
-        return ESP_OK;
-    }
-    return RefreshPartialFullScreen();
 }
 
 esp_err_t EpaperPanel::Sleep()
@@ -398,4 +420,10 @@ bool EpaperPanel::NeedsGhostingFlush() const
 bool EpaperPanel::HasUpdatesSinceFull() const
 {
     return partial_refresh_count_ > 0 || quick_clean_count_ > 0;
+}
+
+bool EpaperPanel::FullCleanDue() const
+{
+    return quick_clean_count_ >=
+           clean_policy_.load(std::memory_order_relaxed)->quick_cleans_before_full;
 }

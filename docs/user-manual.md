@@ -19,6 +19,7 @@ that no longer apply — this manual is the accurate reference.
 - [Viewing a recording's details](#viewing-a-recordings-details)
 - [Topics](#topics)
 - [Summarize](#summarize)
+- [Books](#books)
 - [Settings](#settings)
 - [Locking, sleep, and battery](#locking-sleep-and-battery)
 - [Shutting down and charging](#shutting-down-and-charging)
@@ -47,7 +48,8 @@ A few things worth knowing up front:
   (a menu, the keyboard, a sticky note), then leaves an open list, scroll
   area, or switch, then returns to the page above: a Settings page goes to
   Settings, a topic's entries go to the topic list, a recording's details
-  go to the page you opened them from, and everything else goes to Home.
+  go to the page you opened them from, a book goes to the list of books, and
+  everything else goes to Home.
   Closing something with Back never confirms it: a "Shut down?" or
   "Format?" question is cancelled, and unsaved choices or typing are
   dropped.
@@ -61,8 +63,8 @@ A few things worth knowing up front:
   **flash** to clear faint leftovers of earlier screens. Most changes redraw
   without one; every so often opening a new screen flashes once (you can change how
   often in [Settings](#display)). The longer,
-  repeated flashing is kept for starting up, shutting down, and going into
-  deep sleep, plus a rare full clean. This is normal.
+  repeated flashing is kept for starting up, shutting down, and moments when
+  Folloup has been left alone and goes to sleep. This is normal.
 
 ## First-time setup
 
@@ -156,8 +158,7 @@ Below that is the main menu, in this order:
 - **Topics** — browse everything tagged with a given [topic](#topics).
 - **Notes** (badge shows how many) — your Note and Idea recordings.
 - **Todos** (badge shows how many) — your Task recordings.
-- **Books** — a placeholder for a future reader. Selecting it only shows
-  "Coming soon".
+- **Books** — read [EPUB books](#books) from the SD card.
 
 The blank space under Books is reserved for one more item.
 
@@ -282,6 +283,68 @@ appears in the scrollable area below (same 10%-step scrolling as the
 Details page). If Gemini isn't connected yet, you'll see a prompt to set
 it up instead of a summary.
 
+## Books
+
+Folloup can show EPUB books stored on the SD card.
+
+### Adding books
+
+1. Connect Folloup to your computer with a USB cable and choose
+   **Settings → Storage → Enable OTG**. The card appears as a USB drive.
+2. Copy your `.epub` files into the **books** folder. If the folder isn't
+   there, open **Books** once on Folloup, or create it yourself. Files in
+   folders inside **books** aren't listed.
+3. Eject the drive on your computer, then choose **Disable OTG mode**.
+
+The first visit to **Books** after adding files takes longer, because
+Folloup reads each new book's title. The book you read last is at the top
+and the rest are in alphabetical order. Up to 200 books are listed.
+
+### Reading
+
+Select a book to open it at the page where you left off.
+
+| To do this | Use |
+|---|---|
+| Next page | Tilt the rocker down |
+| Previous page | Tilt the rocker up |
+| Keep turning pages | Hold the rocker up or down |
+| Open the book menu | Press the rocker in |
+| Go back to the list of books | Tap the Record button |
+| Record a thought | Press and hold the Record button, as anywhere else |
+
+Page turns make no sound. While you hold the rocker, each page appears in
+full before the next, and the pages stop when you let go. The flash that
+clears faint leftovers waits until then too, except in a long run. The bottom of the page shows which page of the current
+section you're on and how far you are through the whole book. While you
+record, it says "Recording" there instead. When the recording is saved you
+stay in the book; its transcript doesn't open by itself, but you'll find it
+in Notes or Todos as usual.
+
+The book menu has:
+
+- **Chapters** — jump to a chapter, starting from the one you're in. Long
+  lists are split up, with **Earlier chapters** and **Later chapters** at
+  the ends. Books without a table of contents don't have this item.
+- **Text size** — Small, Medium, Large, or Extra large. It applies to
+  every book.
+- **Back to Books**.
+
+Your place is saved a few seconds after you stop turning pages, and when
+you leave the book or shut down. Folloup keeps it in a hidden `.folloup`
+folder inside **books**; deleting that folder makes every book start from
+the beginning.
+
+### What it can't show
+
+- **Copy-protected books** won't open. Most books from the big stores are
+  protected; ones you download as plain EPUB files are not.
+- **Pictures** are left out, and pages with only a picture are skipped.
+- Books use Folloup's own font and layout, not the publisher's. Headings,
+  bold, italics and lists are kept; **tables** become plain lines of text.
+- The font covers languages written in Latin letters. Other scripts, such as
+  Greek, Cyrillic or Chinese, and most math symbols show as empty boxes.
+
 ## Settings
 
 Settings is a hub, like a phone's settings app: six headings, plus
@@ -340,10 +403,17 @@ Choose how often that happens:
   the default.
 - **Crisp** — one flash every time the screen changes, for the cleanest
   image. Each change takes about twice as long.
+- **Experimental: quickest** — each update finishes sooner. This is a trial:
+  expect more leftovers, mostly where black turns white, and more so in a cold
+  room. The screen flashes a little more often than in Balanced to clear them,
+  and those flashes are no quicker. If the screen looks wrong, choose
+  **Balanced**. If the screen stops responding to this mode, Folloup goes back
+  to Balanced by itself until the next restart.
 
 A check mark shows the current choice. A new choice takes effect right away
 and is kept when you turn the device off. In every mode, moving a selection
 stays quiet, apart from one flash after a long stretch on the same screen.
+The longer, repeated flashing does not run while you are using Folloup.
 
 ### Storage
 
@@ -396,8 +466,8 @@ While locked, **jostling the device does not wake it** — only a real
 button press does. This is deliberate: motion alone (walking, being carried
 in a bag) is ignored so a locked device doesn't keep flashing itself awake.
 
-**Unlocking**: press PWR again. Unlike locking, it lands you straight back
-on the Home screen in one step rather than needing a second press.
+**Unlocking**: press PWR again. It lands you straight back on the screen you
+locked from, an open book included, in one step.
 
 **The lock screen itself** shows, at a glance:
 - The current weekday and date.
@@ -408,7 +478,8 @@ on the Home screen in one step rather than needing a second press.
   up, it just says so.
 
 **Auto-sleep** (when you're not locked, but the device has just been left
-alone): after about 3 minutes of no motion, the screen goes to sleep —
+alone): after about 3 minutes without motion or a button press, the screen
+goes to sleep —
 it freezes on whatever was last shown rather than blanking, so it still
 reads as "resting," not "off" or broken. After about 30 minutes of
 continued inactivity, the device goes into a deeper low-power sleep and

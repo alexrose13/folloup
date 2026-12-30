@@ -21,6 +21,7 @@ constexpr Option kOptions[] = {
     {"Fast: fewest flashes", display_service::RefreshProfile::kFast},
     {"Balanced", display_service::RefreshProfile::kBalanced},
     {"Crisp: cleanest image", display_service::RefreshProfile::kCrisp},
+    {"Experimental: quickest", display_service::RefreshProfile::kExperimental},
 };
 
 std::atomic<bool> s_picker_active{false};

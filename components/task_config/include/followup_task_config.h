@@ -35,6 +35,9 @@ inline constexpr UBaseType_t kPriorityGemini = 2;
 // gemini_service's own shared worker task: it blocks waiting on a transcription result that
 // is itself queued onto that same worker, which would never get a turn to run.
 inline constexpr UBaseType_t kPriorityTranscriptionRetry = 2;
+// Unpacks and lays out books. Below the display and UI tasks so a long chapter never holds up a
+// button press or a redraw, and below the recording writer so reading can't cost a take.
+inline constexpr UBaseType_t kPriorityBooks = 2;
 // Background battery/RTC telemetry poll. Low priority on purpose: it caches
 // last-good values off the UI path, so a poll that loses a race to SD/display
 // bus activity simply retries on the next cycle without ever blocking a refresh.

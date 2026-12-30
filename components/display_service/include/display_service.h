@@ -9,6 +9,8 @@
 #include "epaper_ui/settings_todos_page.h"
 #include "epaper_ui/settings_topics_page.h"
 #include "epaper_ui/topics_browse_page.h"
+#include "epaper_ui/books_page.h"
+#include "epaper_ui/reader_page.h"
 #include "epaper_ui/topic_entries_page.h"
 #include "epaper_ui/card_modal.h"
 #include "epaper_ui/select_modal.h"
@@ -45,6 +47,8 @@ enum class ScreenId {
     kDetails,
     kOnboarding,
     kLockScreen,
+    kBooks,
+    kReader,
 };
 
 // Declared weakest to strongest: MergeRefreshMode keeps the larger value.
@@ -74,12 +78,14 @@ struct RefreshRequest {
     RefreshScope scope = RefreshScope::kScreen;
 };
 
-// The user's choice of how often the screen cleans itself. It changes when flashes happen, not
-// how fast one update runs. Values are persisted; do not renumber.
+// The user's choice of how the screen refreshes. The first three change how often it cleans
+// itself, not how fast one update runs. Values are persisted; do not renumber.
 enum class RefreshProfile : uint8_t {
     kFast = 0,      // fewest flashes, most ghosting
     kBalanced = 1,  // default
     kCrisp = 2,     // cleans on every kTransition refresh
+    // Quicker partial updates from a custom panel waveform. Cleans more often than kBalanced.
+    kExperimental = 3,
 };
 
 enum class OverlayRefreshPolicy {
@@ -126,6 +132,8 @@ esp_err_t SetWifiPageState(const epaper_ui::WifiPageState& state);
 esp_err_t SetTimePageState(const epaper_ui::TimePageState& state);
 esp_err_t SetDashboardPageState(const epaper_ui::DashboardPageState& state);
 esp_err_t SetTopicsBrowsePageState(const epaper_ui::TopicsBrowsePageState& state);
+esp_err_t SetBooksPageState(const epaper_ui::BooksPageState& state);
+esp_err_t SetReaderPageState(const epaper_ui::ReaderPageState& state);
 esp_err_t SetTopicEntriesPageState(const epaper_ui::TopicEntriesPageState& state);
 esp_err_t SetSummarizePageState(const epaper_ui::SummarizePageState& state);
 esp_err_t SetNotesPageState(const epaper_ui::NotesPageState& state);
@@ -153,7 +161,9 @@ esp_err_t RequestRefreshCurrentScreen(RefreshMode refresh_mode = RefreshMode::kP
                                       const char* source = "?");
 esp_err_t RefreshCurrentScreen(const RefreshRequest& refresh_request);
 esp_err_t RefreshCurrentScreen(RefreshMode refresh_mode = RefreshMode::kPartial);
-esp_err_t EnterDisplaySleep();
+// Puts the panel to sleep with its image on the glass. With `unattended` (nobody is likely to be
+// looking), it first runs the slow full waveform if the panel is due for one.
+esp_err_t EnterDisplaySleep(bool unattended);
 esp_err_t EnterLightSleep();
 esp_err_t WakeDisplay();
 // Wakes the panel directly into `screen`, in one refresh, instead of the panel's
@@ -167,6 +177,9 @@ esp_err_t WakeDisplayToScreen(ScreenId screen,
                               RefreshMode refresh_mode = RefreshMode::kTransition);
 esp_err_t RecoverAfterLightSleep();
 bool IsRefreshInProgress();
+// `page_serial` of the last reader page the panel finished showing. Lets a held rocker wait for
+// each page to be readable before it asks for the next.
+uint32_t ShownReaderPage();
 
 }  // namespace display_service
 

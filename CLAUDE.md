@@ -240,7 +240,7 @@ resampling. `board` keeps codec output (and the NS4150B power-amp enable) on
 for the codec's lifetime — per-event PA toggling was rejected because cues and
 clip playback share the one output and toggling clipped whichever stream
 started second. `system_sound_service` owns the decoded sound-cue catalog and
-serializes cue playback; `feedback_service` maps app-level events (startup,
+serializes cue playback; `feedback_service` maps app-level events (
 lock/unlock, button clicks, shutdown, errors) onto those cues without exposing
 codec details to `app_shell`. `playback_service` streams a recorded clip to
 the codec (from SD or straight from `recording_service`'s PSRAM chunks) for

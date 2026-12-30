@@ -17,7 +17,6 @@ enum class SoundCue : uint8_t {
     kModalNotification,
     kOnline,
     kSpeaking,
-    kStartup,
     kToggleOff,
     kToggleOn,
     kUnlock,

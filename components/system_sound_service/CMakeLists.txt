@@ -18,7 +18,6 @@ idf_component_register(
         "sounds/shutdown.mp3"
         "sounds/online.mp3"
         "sounds/speaking.mp3"
-        "sounds/startup.mp3"
         "sounds/toggle_off.mp3"
         "sounds/toggle_on.mp3"
         "sounds/unlock.mp3"

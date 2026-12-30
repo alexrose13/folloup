@@ -17,7 +17,6 @@ SND_DECLARE(low_bat_mp3);
 SND_DECLARE(shutdown_mp3);
 SND_DECLARE(online_mp3);
 SND_DECLARE(speaking_mp3);
-SND_DECLARE(startup_mp3);
 SND_DECLARE(toggle_off_mp3);
 SND_DECLARE(toggle_on_mp3);
 SND_DECLARE(unlock_mp3);
@@ -51,8 +50,6 @@ const char* CueName(SoundCue cue) {
         return "online";
     case SoundCue::kSpeaking:
         return "speaking";
-    case SoundCue::kStartup:
-        return "startup";
     case SoundCue::kToggleOff:
         return "toggle_off";
     case SoundCue::kToggleOn:
@@ -79,7 +76,6 @@ int64_t CueDebounceWindowUs(SoundCue cue) {
     case SoundCue::kLock:
     case SoundCue::kLowBattery:
     case SoundCue::kModalNotification:
-    case SoundCue::kStartup:
     case SoundCue::kToggleOff:
     case SoundCue::kToggleOn:
     case SoundCue::kUnlock:
@@ -110,8 +106,6 @@ EmbeddedMp3 CueMp3(SoundCue cue) {
         return SND_SPAN(online_mp3);
     case SoundCue::kSpeaking:
         return SND_SPAN(speaking_mp3);
-    case SoundCue::kStartup:
-        return SND_SPAN(startup_mp3);
     case SoundCue::kToggleOff:
         return SND_SPAN(toggle_off_mp3);
     case SoundCue::kToggleOn:

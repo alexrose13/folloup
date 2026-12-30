@@ -464,7 +464,7 @@ The current early startup sequence is:
 - Brings up the AXP2101 rails before OTA validation.
 - Initializes `power_service`.
 - Logs one power/battery diagnostic snapshot.
-- Initializes `feedback_service` and requests the startup feedback.
+- Initializes `feedback_service`.
 - Initializes `storage_service` and logs one MicroSD diagnostic snapshot.
   On this board, when a card is present, storage must initialize before the
   shared-bus display path so the card enters SPI mode first and remains mounted.
@@ -1164,7 +1164,7 @@ events onto sound cues without exposing codec details to
 Current scope:
 
 - initializes `system_sound_service` with the board's audio codec
-- maps startup, lock, unlock, button click, button double-click,
+- maps lock, unlock, button click, button double-click,
   button long-press, shutdown, and error feedback onto sound cues
 - keeps app-level feedback names separate from low-level cue names
 
@@ -1176,7 +1176,7 @@ cues and let `app_shell` map those cues onto `feedback_service` events.
 
 `app_shell` may request feedback events for button single-click, button
 double-click, non-power long-press-start, lock, unlock, touch contact, modal
-open, startup, shutdown, and other product-level interaction outcomes. It
+open, shutdown, and other product-level interaction outcomes. It
 should not know about LEDC timer numbers, PWM duty values, GPIO setup, or exact
 sound-cue catalog composition.
 

@@ -14,8 +14,6 @@ constexpr const char* kTag = "FeedbackService";
 SoundCue CueForEvent(FeedbackEvent event)
 {
     switch (event) {
-        case FeedbackEvent::kStartup:
-            return SoundCue::kStartup;
         case FeedbackEvent::kGeminiConnected:
             return SoundCue::kOnline;
         case FeedbackEvent::kLock:

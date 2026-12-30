@@ -2121,7 +2121,6 @@ void Run()
         .button_handler = &HandleButtonEvent,
         .button_handler_context = nullptr,
     });
-    PlayFeedback(feedback_service::FeedbackEvent::kStartup);
     InitImuService();
     InitDeviceSleepRuntime();
     InitTimezoneService();

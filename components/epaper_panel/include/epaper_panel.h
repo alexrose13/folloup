@@ -81,7 +81,8 @@ public:
     // Restore contrast with a single flash: drive the glass to the inverse of the new
     // frame, then to the new frame, both with the partial waveform.
     esp_err_t RefreshQuickClean();
-    esp_err_t RefreshChangedRegion();
+    // One flash-free update that moves only the changed pixels. Drives nothing, and leaves the
+    // metrics at zero, when the frame already matches the glass.
     esp_err_t RefreshPartialFullScreen();
     esp_err_t Sleep();
     void Clear(bool white = true);

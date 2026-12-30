@@ -1376,9 +1376,10 @@ future product requirement explicitly asks for it.
 
 The first display update must use `RefreshFullBase()` so the SSD1677 current
 (`0x24`) and previous (`0x26`) RAM planes are seeded. Per-interaction updates call
-`RefreshChangedRegion()`, which diffs the freshly rendered framebuffer against the
-retained shadow and, only if something changed, drives a whole-screen partial via
-`RefreshPartialFullScreen()`. The differential waveform physically moves only the
+`RefreshPartialFullScreen()`, which diffs the freshly rendered framebuffer against the
+retained shadow and, only if something changed, drives a whole-screen partial. An unchanged
+frame is skipped and does not count toward the ghosting budget; the first update after a
+panel sleep or a failed update is never skipped. The differential waveform physically moves only the
 pixels that differ, so a whole-screen partial still updates just the changed element
 with no flash. If partial refresh is requested before a base image exists, after
 sleep/timeout, or after the partial-refresh limit, the driver falls back to

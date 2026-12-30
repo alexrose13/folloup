@@ -571,6 +571,11 @@ void DrawDetailsUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
 
 void LogMetrics(const EpaperPanelMetrics& metrics)
 {
+    if (metrics.spi_transfer_us == 0) {
+        ESP_LOGI(kTag, "refresh skipped: nothing changed (draw=%lldus)",
+                 static_cast<long long>(s_draw_us));
+        return;
+    }
     ESP_LOGI(kTag,
              "refresh metrics: draw=%lldus busy=%lldus spi=%lldus reset=%lldus trigger=%lldus init=%lldus",
              static_cast<long long>(s_draw_us),
@@ -1132,7 +1137,7 @@ esp_err_t EnqueueDisplayCommand(const DisplayCommand& incoming)
 esp_err_t RefreshCurrentScreenRegionLocked()
 {
     // Renders the whole frame and lets the driver drive only the rendered pixel delta
-    // (EpaperPanel::RefreshChangedRegion), skipping entirely when nothing changed. No
+    // (EpaperPanel::RefreshPartialFullScreen), skipping entirely when nothing changed. No
     // caller-supplied region is needed — the delta is derived from the framebuffer vs the
     // glass shadow, so a partial refresh can never strand a changed pixel.
     const RenderSnapshot& snapshot = CaptureRenderSnapshot();
@@ -1204,7 +1209,7 @@ esp_err_t RefreshCurrentScreenRegionLocked()
     DrawCurrentOverlays(panel.framebuffer(), snapshot);
 
     RefreshBusyGuard refresh_busy;
-    const esp_err_t err = panel.RefreshChangedRegion();
+    const esp_err_t err = panel.RefreshPartialFullScreen();
     if (err != ESP_OK) {
         return err;
     }

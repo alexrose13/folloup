@@ -1484,10 +1484,8 @@ void HandleWifiEvent(const wifi_service::Event& event, void*)
     // itself: gemini_service's `ready` flag stays true across a disconnect/reconnect.
     transcription_retry_service::SetNetworkConnected(event.ui_state.connected);
 
-    // Region scope, not screen scope. Wi-Fi events fire during and right after the page
-    // transition, and a screen-scope partial re-inits the panel and drives it whatever the
-    // content -- landing a second, weaker drive on top of a page the transition already
-    // rendered correctly. RefreshChangedRegion compares against the glass first and does
+    // Region scope. Wi-Fi events fire during and right after the page transition, on top of a
+    // page the transition already rendered correctly. RefreshPartialFullScreen compares against the glass first and does
     // nothing when only the status bar's own pixels are unchanged.
     const esp_err_t status_bar_err =
         s_startup_complete.load(std::memory_order_relaxed)

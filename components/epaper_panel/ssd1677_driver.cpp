@@ -266,8 +266,8 @@ esp_err_t EpaperPanel::DrivePartial(const uint8_t* previous_image, bool invert_p
     // write leaves previously-touched regions outside the window re-energizing stale
     // content. So both RAM planes are rewritten in full every cycle. The partial waveform
     // still physically moves only the pixels where 0x24 != 0x26, so the update shows just
-    // the changed element with no full-screen flash. (RefreshChangedRegion does the pixel
-    // diff and skips this call entirely when nothing changed.)
+    // the changed element with no full-screen flash. (RefreshPartialFullScreen compares the
+    // frames first and skips this call entirely when nothing changed.)
     //
     // RAM addressing matches DisplayFullBase: data-entry mode 0x01 decrements Y from a
     // top-corner cursor, so framebuffer row r lands on gate line (height-1-r). The window
@@ -300,6 +300,14 @@ esp_err_t EpaperPanel::RefreshPartialFullScreen()
         return ESP_ERR_INVALID_STATE;
     }
     ResetMetrics();
+    // Nothing to move: the drive would cost its full time and one step of the ghosting budget
+    // for no visible change. Only when the glass is known to show the retained frame, so a wake
+    // or a failed update always gets its drive.
+    if (state_ == EpaperPanelState::kActive && base_image_initialized_ && glass_image_known_ &&
+        !wake_refresh_pending_ &&
+        memcmp(framebuffer_, previous_framebuffer_, static_cast<size_t>(config_.buffer_len)) == 0) {
+        return ESP_OK;
+    }
     ESP_RETURN_ON_ERROR(ResumeFromSleep(), kTag, "resume failed");
 
     // A differential update only drives pixels where 0x24 != 0x26, so everything that did
@@ -350,27 +358,6 @@ esp_err_t EpaperPanel::RefreshQuickClean()
 esp_err_t EpaperPanel::RefreshTransition()
 {
     return NeedsGhostingFlush() ? RefreshQuickClean() : RefreshPartialFullScreen();
-}
-
-esp_err_t EpaperPanel::RefreshChangedRegion()
-{
-    if (framebuffer_ == nullptr || previous_framebuffer_ == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    // Skip when nothing changed; otherwise drive a whole-screen partial. Proven on
-    // this SSD1677 panel (empirically, via the datasheet, and via a from-scratch
-    // isolation test): the activation drives the WHOLE panel from 0x24, the window
-    // registers only scope RAM writes (not the drive), and there is no register to
-    // limit the drive to a window. So a windowed 0x24 write leaves previously-touched
-    // regions outside the new window re-energizing stale content. Only a full 0x24
-    // write is coherent. The partial waveform still moves only the pixels where
-    // 0x24 != 0x26, so this updates just the changed element with no full-screen flash.
-    if (memcmp(framebuffer_, previous_framebuffer_,
-               static_cast<size_t>(config_.buffer_len)) == 0) {
-        return ESP_OK;
-    }
-    return RefreshPartialFullScreen();
 }
 
 esp_err_t EpaperPanel::Sleep()

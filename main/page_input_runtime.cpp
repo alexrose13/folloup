@@ -33,6 +33,7 @@
 #include "topic_entries_page_runtime.h"
 #include "topics_browse_page_interactions.h"
 #include "topics_browse_page_runtime.h"
+#include "transcription_retry_service.h"
 #include "ui_refresh_runtime.h"
 #include "wifi_page_interactions.h"
 #include "wifi_page_runtime.h"
@@ -642,6 +643,10 @@ ButtonResult ApplySettingsActivateResult(const settings_page_interactions::Activ
     };
     callbacks.show_todos = []() { settings_page_runtime::RequestShowTodos(); };
     callbacks.show_topics = []() { settings_page_runtime::RequestShowTopics(); };
+    callbacks.transcribe_all = []() {
+        // Runs on its own task; app_shell reports the outcome as a toast.
+        (void)transcription_retry_service::QueueAllAudioOnly();
+    };
     callbacks.show_onboarding = []() {
         // Deferred so the screen change happens after input dispatch; app_shell polls for it.
         onboarding_page_runtime::RequestManualLaunch();

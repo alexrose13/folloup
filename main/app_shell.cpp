@@ -78,8 +78,8 @@ constexpr TickType_t kPowerButtonReleaseSettleDelay = pdMS_TO_TICKS(500);
 TaskHandle_t s_shutdown_task = nullptr;
 std::atomic<bool> s_startup_complete = false;
 std::atomic<bool> s_gemini_ready = false;
-std::atomic<bool> s_wifi_connected = false;
 uint32_t s_last_transcription_retry_generation = 0;
+uint32_t s_last_transcription_queue_generation = 0;
 std::atomic<int> s_last_status_bar_pending_transcription_count{-1};
 std::mutex s_recording_session_feedback_mutex;
 recording_session_service::Phase s_last_recording_session_feedback_phase =
@@ -1105,8 +1105,13 @@ void HandleRecordingSessionEvent(const recording_session_service::Event& event, 
                 // itself is still on SD) with a specific message for a quota/rate-limit error.
                 const bool quota_exceeded =
                     event.snapshot.last_error_code == "RESOURCE_EXHAUSTED";
-                toast = BuildToast(quota_exceeded ? "Gemini quota exceeded" : "Transcription failed",
-                                   EmbeddedIconId::kClose);
+                const char* text = "Transcription failed";
+                if (quota_exceeded) {
+                    text = "Gemini quota exceeded";
+                } else if (event.snapshot.will_retry_transcription) {
+                    text = "Transcription failed, will retry";
+                }
+                toast = BuildToast(text, EmbeddedIconId::kClose);
             } else if (event.snapshot.clip_saved) {
                 toast = BuildToast("Recording saved to SD", EmbeddedIconId::kCheck);
             } else {
@@ -1404,17 +1409,9 @@ void HandleWifiEvent(const wifi_service::Event& event, void*)
                                     event.ui_state.access_point_mode);
     recording_session_service::SetNetworkConnected(event.ui_state.connected);
 
-    const bool wifi_connected = event.ui_state.connected;
-    const bool was_wifi_connected =
-        s_wifi_connected.exchange(wifi_connected, std::memory_order_relaxed);
-    if (wifi_connected && !was_wifi_connected) {
-        // gemini_service's `ready` flag doesn't reset across a disconnect/reconnect once
-        // authenticated at boot, so HandleGeminiEvent's ready-edge retry trigger only ever
-        // fires on the very first boot-time authentication. Retry directly off the Wi-Fi
-        // reconnect edge too -- RetryPending() is a no-op if nothing is pending or a batch
-        // is already in flight, so firing from both edges is safe.
-        (void)transcription_retry_service::RetryPending();
-    }
+    // Starts a retry batch on the connect edge. HandleGeminiEvent's ready edge isn't enough by
+    // itself: gemini_service's `ready` flag stays true across a disconnect/reconnect.
+    transcription_retry_service::SetNetworkConnected(event.ui_state.connected);
 
     // Region scope, not screen scope. Wi-Fi events fire during and right after the page
     // transition, and a screen-scope partial re-inits the panel and drives it whatever the
@@ -1812,6 +1809,12 @@ void HandleRecordingArchiveEvent(const recording_archive_service::Event& event, 
         }
     }
 
+    // Covers recordings that become pending while already online (a failed or displaced attempt):
+    // no Wi-Fi or Gemini event is coming to start the retry.
+    if (pending > 0) {
+        transcription_retry_service::ScheduleRetry();
+    }
+
     const bool home_active = ScreenActiveForRefresh(display_service::ScreenId::kHome);
     const esp_err_t err = dashboard_page_runtime::SyncFromService(home_active);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
@@ -1946,7 +1949,32 @@ void InitTranscriptionService()
 void HandleTranscriptionRetryEvent(const transcription_retry_service::Event& event, void*)
 {
     const auto& s = event.snapshot;
-    if (s.batch_in_flight || s.last_batch_attempted == 0 ||
+    if (s.last_queue_generation != s_last_transcription_queue_generation) {
+        s_last_transcription_queue_generation = s.last_queue_generation;
+        std::string queue_text;
+        EmbeddedIconId queue_icon = EmbeddedIconId::kTranscribe;
+        const std::string noun = s.last_queue_count == 1 ? " recording" : " recordings";
+        if (s.last_queue_count > 0) {
+            queue_text = s.last_queue_online
+                             ? "Transcribing " + std::to_string(s.last_queue_count) + noun
+                             : std::to_string(s.last_queue_count) + noun + " queued";
+        } else if (s.last_queue_ok) {
+            queue_icon = EmbeddedIconId::kCheck;
+            queue_text = "No audio-only recordings";
+        } else {
+            queue_icon = EmbeddedIconId::kClose;
+            queue_text = "Couldn't read the SD card";
+        }
+        const esp_err_t queue_err = overlay_runtime::ShowToastForDuration(
+            BuildToast(queue_text.c_str(), queue_icon), 2500);
+        if (queue_err != ESP_OK && queue_err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(kTag, "Show transcription queue toast failed: %s",
+                     esp_err_to_name(queue_err));
+        }
+    }
+
+    // Recordings that only hit a temporary error are retried by themselves, so they don't count.
+    if (s.batch_in_flight || s.last_batch_succeeded + s.last_batch_failed == 0 ||
         s.last_batch_generation == s_last_transcription_retry_generation) {
         return;
     }

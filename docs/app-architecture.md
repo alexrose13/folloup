@@ -869,6 +869,10 @@ task and reports back with events; nothing heavy runs on `input_callbacks`.
    `PageContent`, which `display_service` shares by pointer, and requests a
    `kTransition` refresh so the ghosting budget applies as on other pages.
    Positions are (section, text offset), so they survive a text size change.
+   A held rocker polls the key (`TurnPagesWhileHeld`) and asks for the next page
+   only once `display_service::ShownReaderPage()` reports the last one, so no turns
+   queue up behind the panel. Those pages use `kPartial`; the `kTransition` on
+   release runs the clean, unless the panel's own `max_partials` came first.
 4. **Saving.** The position goes to `books/.folloup/<name hash>.txt` 3 s after
    the last turn, on leaving the book, and at shutdown. Text size and the last
    read book are in `settings.txt` beside it.

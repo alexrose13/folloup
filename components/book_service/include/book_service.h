@@ -60,6 +60,7 @@ struct Reading {
     int page_count = 0;
     int percent = 0;
     int text_size = 0;
+    uint32_t serial = 0;  // different for every page published; 0 when no book is open
 };
 
 enum class Event : uint8_t {

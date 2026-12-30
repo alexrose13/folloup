@@ -1146,8 +1146,7 @@ FocusMoveResult TurnReaderPage(int delta, bool is_repeat)
     FocusMoveResult result = {};
     result.handled = true;
     result.interaction_result = MakeConsumedResult(false);
-    // The panel needs about a second a page, so holding the rocker would run far past the page
-    // on screen.
+    // Not a hold but a quick second press, which also sent its own press-down.
     if (!is_repeat) {
         reader_page_runtime::TurnPage(delta);
     }
@@ -1163,6 +1162,11 @@ ButtonResult HandleReaderButtonEvent(const button_service::ButtonEventInfo& even
     result.interaction_result = MakeConsumedResult(opens_menu);
     if (opens_menu) {
         reader_page_runtime::ShowMenu();
+    }
+    if (event.event == button_service::ButtonEvent::kLongPressStart &&
+        (event.button == button_service::ButtonId::kUp ||
+         event.button == button_service::ButtonId::kDown)) {
+        reader_page_runtime::TurnPagesWhileHeld(event.button);
     }
     return result;
 }

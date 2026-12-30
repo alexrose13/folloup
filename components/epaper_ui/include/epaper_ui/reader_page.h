@@ -16,6 +16,7 @@ struct ReaderPageState {
     std::shared_ptr<const book_text::PageContent> content = nullptr;
     std::string position_text = {};  // bottom left
     std::string percent_text = {};   // bottom right
+    uint32_t page_serial = 0;        // see display_service::ShownReaderPage
 };
 
 // Where the page's text goes; the layout engine fills exactly this box.

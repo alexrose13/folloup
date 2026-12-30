@@ -55,6 +55,7 @@ TaskHandle_t s_task = nullptr;
 Requests s_requests = {};
 std::shared_ptr<const Library> s_library = std::make_shared<Library>();
 Reading s_reading = {};
+uint32_t s_page_serial = 0;  // books task only
 
 // Owned by the task.
 struct OpenedBook {
@@ -275,6 +276,7 @@ void PublishPage(Event event)
         .page_count = session.page_count(),
         .percent = session.percent(),
         .text_size = session.size_index(),
+        .serial = ++s_page_serial,
     };
     {
         std::lock_guard<std::mutex> lock(s_mutex);

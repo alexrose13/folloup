@@ -4,6 +4,7 @@
 #include <string>
 
 #include "book_service.h"
+#include "button_service.h"
 #include "esp_err.h"
 
 // The open book's page and its menu. Unlike the other pages there is nothing to move focus
@@ -25,6 +26,8 @@ esp_err_t UpdateDisplayState();
 // Shows the page book_service now has, if the reader is on screen.
 void SyncPage();
 void TurnPage(int delta);
+// Keeps turning pages, each once the last is on the panel, until UP or DOWN is let go.
+void TurnPagesWhileHeld(button_service::ButtonId button);
 // Shown on the page because the footer's microphone isn't there to show it.
 void SetRecording(bool recording);
 

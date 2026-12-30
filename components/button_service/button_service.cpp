@@ -215,6 +215,16 @@ void SetEventHandler(EventHandler handler, void* context)
     s_event_handler_context = context;
 }
 
+bool IsPressed(ButtonId id)
+{
+    for (const ButtonContext& button : s_buttons) {
+        if (button.id == id) {
+            return button.handle != nullptr && iot_button_get_key_level(button.handle) != 0;
+        }
+    }
+    return false;
+}
+
 esp_err_t Suspend()
 {
     if (!s_initialized) {

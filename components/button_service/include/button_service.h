@@ -47,6 +47,8 @@ using EventHandler = void (*)(const ButtonEventInfo& event, void* context);
 
 esp_err_t Init();
 void SetEventHandler(EventHandler handler, void* context);
+// Reads the key itself, so it is right even while button events are waiting their turn.
+bool IsPressed(ButtonId button);
 
 // Stops / restarts the shared iot_button polling timer.
 //

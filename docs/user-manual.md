@@ -308,12 +308,14 @@ Select a book to open it at the page where you left off.
 |---|---|
 | Next page | Tilt the rocker down |
 | Previous page | Tilt the rocker up |
+| Keep turning pages | Hold the rocker up or down |
 | Open the book menu | Press the rocker in |
 | Go back to the list of books | Tap the Record button |
 | Record a thought | Press and hold the Record button, as anywhere else |
 
-Page turns make no sound. Each tilt turns one page; holding the tilt
-doesn't turn more. The bottom of the page shows which page of the current
+Page turns make no sound. While you hold the rocker, each page appears in
+full before the next, and the pages stop when you let go. The flash that
+clears faint leftovers waits until then too, except in a long run. The bottom of the page shows which page of the current
 section you're on and how far you are through the whole book. While you
 record, it says "Recording" there instead. When the recording is saved you
 stay in the book; its transcript doesn't open by itself, but you'll find it

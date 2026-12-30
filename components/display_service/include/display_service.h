@@ -177,6 +177,9 @@ esp_err_t WakeDisplayToScreen(ScreenId screen,
                               RefreshMode refresh_mode = RefreshMode::kTransition);
 esp_err_t RecoverAfterLightSleep();
 bool IsRefreshInProgress();
+// `page_serial` of the last reader page the panel finished showing. Lets a held rocker wait for
+// each page to be readable before it asks for the next.
+uint32_t ShownReaderPage();
 
 }  // namespace display_service
 

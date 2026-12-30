@@ -102,6 +102,8 @@ std::mutex s_panel_mutex;
 std::mutex s_command_queue_mutex;
 bool s_display_sleeping = false;
 std::atomic<bool> s_refresh_in_progress = false;
+uint32_t s_drawn_reader_page = 0;  // guarded by s_panel_mutex
+std::atomic<uint32_t> s_shown_reader_page = 0;
 std::atomic<ScreenId> s_current_screen = ScreenId::kHome;
 epaper_ui::StatusBarState s_status_bar_state = {};
 epaper_ui::GlobalFooterState s_global_footer_state = {};
@@ -481,6 +483,7 @@ void DrawReaderUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
                               kPortraitWidth,
                               kPortraitHeight,
                               snapshot.reader_page);
+    s_drawn_reader_page = snapshot.reader_page.page_serial;
 }
 
 void DrawTopicEntriesUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
@@ -1428,6 +1431,8 @@ void DisplayTask(void*)
         if (err != ESP_OK) {
             ESP_LOGW(kTag, "Display refresh failed (mode=%s): %s",
                      RefreshModeName(command.refresh_request.refresh_mode), esp_err_to_name(err));
+        } else if (s_current_screen.load(std::memory_order_relaxed) == ScreenId::kReader) {
+            s_shown_reader_page.store(s_drawn_reader_page, std::memory_order_relaxed);
         }
     }
 }
@@ -2014,6 +2019,11 @@ esp_err_t RecoverAfterLightSleep()
 bool IsRefreshInProgress()
 {
     return s_refresh_in_progress.load(std::memory_order_relaxed);
+}
+
+uint32_t ShownReaderPage()
+{
+    return s_shown_reader_page.load(std::memory_order_relaxed);
 }
 
 }  // namespace display_service

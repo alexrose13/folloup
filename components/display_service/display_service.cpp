@@ -53,7 +53,7 @@ constexpr EpaperCleanPolicy kFastCleanPolicy = {
     .max_partials = 40,
     .quick_cleans_before_full = 10,
 };
-// Cleaning on every screen change would reach the slow full waveform every few minutes at the
+// Cleaning on every screen change would make the slow full waveform due every few minutes at the
 // default limit, and each clean leaves far less behind, so that limit is higher here.
 constexpr EpaperCleanPolicy kCrispCleanPolicy = {
     .partials_before_clean = 0,
@@ -1916,7 +1916,7 @@ esp_err_t RefreshCurrentScreen(RefreshMode refresh_mode)
     });
 }
 
-esp_err_t EnterDisplaySleep()
+esp_err_t EnterDisplaySleep(bool unattended)
 {
     if (!s_initialized) {
         return ESP_ERR_INVALID_STATE;
@@ -1925,6 +1925,12 @@ esp_err_t EnterDisplaySleep()
     std::lock_guard<std::mutex> lock(s_panel_mutex);
     if (s_display_sleeping) {
         return ESP_OK;
+    }
+    if (unattended && Panel().FullCleanDue()) {
+        const esp_err_t err = RefreshCurrentScreenLocked(RefreshMode::kFull);
+        if (err != ESP_OK) {
+            ESP_LOGW(kTag, "Full clean before display sleep failed: %s", esp_err_to_name(err));
+        }
     }
     ESP_RETURN_ON_ERROR(SleepPanelLocked("display sleep"), kTag, "display sleep failed");
     ESP_LOGI(kTag, "Display entered sleep");

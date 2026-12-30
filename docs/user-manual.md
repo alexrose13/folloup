@@ -63,8 +63,8 @@ A few things worth knowing up front:
   **flash** to clear faint leftovers of earlier screens. Most changes redraw
   without one; every so often opening a new screen flashes once (you can change how
   often in [Settings](#display)). The longer,
-  repeated flashing is kept for starting up, shutting down, and going into
-  deep sleep, plus a rare full clean. This is normal.
+  repeated flashing is kept for starting up, shutting down, and moments when
+  Folloup has been left alone and goes to sleep. This is normal.
 
 ## First-time setup
 
@@ -411,6 +411,7 @@ Choose how often that happens:
 A check mark shows the current choice. A new choice takes effect right away
 and is kept when you turn the device off. In every mode, moving a selection
 stays quiet, apart from one flash after a long stretch on the same screen.
+The longer, repeated flashing does not run while you are using Folloup.
 
 ### Storage
 

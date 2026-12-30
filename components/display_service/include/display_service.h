@@ -161,7 +161,9 @@ esp_err_t RequestRefreshCurrentScreen(RefreshMode refresh_mode = RefreshMode::kP
                                       const char* source = "?");
 esp_err_t RefreshCurrentScreen(const RefreshRequest& refresh_request);
 esp_err_t RefreshCurrentScreen(RefreshMode refresh_mode = RefreshMode::kPartial);
-esp_err_t EnterDisplaySleep();
+// Puts the panel to sleep with its image on the glass. With `unattended` (nobody is likely to be
+// looking), it first runs the slow full waveform if the panel is due for one.
+esp_err_t EnterDisplaySleep(bool unattended);
 esp_err_t EnterLightSleep();
 esp_err_t WakeDisplay();
 // Wakes the panel directly into `screen`, in one refresh, instead of the panel's

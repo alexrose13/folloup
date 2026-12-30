@@ -54,7 +54,8 @@ struct EpaperCleanPolicy {
     // continuous input on a single screen.
     int max_partials = 20;
     // The single-flash clean is gentler than the mode-1 waveform, so the latter still has to
-    // run now and then. Light-sleep entry normally gets there first (see display_service).
+    // run now and then. The panel never runs it by itself, because it flashes for seconds:
+    // past this count FullCleanDue() is true, and the caller picks a moment nobody is watching.
     int quick_cleans_before_full = 10;
 };
 
@@ -86,8 +87,7 @@ public:
     // RefreshFullBase, but clears accumulated ghosting less thoroughly.
     esp_err_t RefreshFastBase();
     // Redraw for a screen change. Normally one flash-free partial update; once the
-    // ghosting budget is spent it becomes RefreshQuickClean, and after enough of those a
-    // RefreshFullBase.
+    // ghosting budget is spent it becomes RefreshQuickClean.
     esp_err_t RefreshTransition();
     // Restore contrast with a single flash: drive the glass to the inverse of the new
     // frame, then to the new frame, both with the partial waveform.
@@ -125,6 +125,8 @@ public:
     bool NeedsGhostingFlush() const;
     // True if anything has been drawn with the partial waveform since the last full one.
     bool HasUpdatesSinceFull() const;
+    // True once the clean policy's quick_cleans_before_full is reached.
+    bool FullCleanDue() const;
 
 private:
     esp_err_t InitSpiPort();

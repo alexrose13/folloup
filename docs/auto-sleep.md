@@ -127,9 +127,11 @@ period, the runtime asks `display_service` to enter display sleep.
 The display sequence is:
 
 1. Repaint the status bar with the sleep indicator (a small partial refresh;
-   this is the only pixel change made for sleep).
+   this is the only pixel change made for sleep). If the panel is due for its
+   slow full clean, and sleep came from inactivity rather than from locking,
+   that clean runs next (see "Refresh modes" in `docs/app-architecture.md`).
 2. Put the e-paper panel into sleep (`panel.Sleep()`, the SSD1677 deep-sleep
-   command) without otherwise touching the framebuffer.
+   command) without otherwise changing the image.
 3. Leave the panel asleep, with its last screen content still on the glass,
    until motion or user interaction wakes it.
 
@@ -137,9 +139,7 @@ This is intentional, not a shortcut: e-paper holds its image with no power
 once the panel is asleep, so a frozen screen (plus the sleep indicator) shows
 at a glance that the device is powered down but still holding state, which is
 more useful than a blank screen that looks indistinguishable from "off" or
-"broken." It also costs no extra refresh cycle against the panel's ghosting
-budget (see `kMaxPartialRefreshesBeforeFlush` in
-`components/epaper_panel/ssd1677_driver.cpp`).
+"broken."
 
 Motion or user interaction wakes the display and restores the app surface
 with a transition refresh (normally flash-free; see "Refresh modes" in

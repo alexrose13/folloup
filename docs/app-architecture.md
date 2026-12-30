@@ -361,13 +361,12 @@ Navigation, lock/unlock, wake and large-overlay dismissal request
 | --- | --- |
 | Normal screen change | One partial update, no flash |
 | Clean budget spent (partials since the last clean, see below) | `RefreshQuickClean()`: inverse of the new frame, then the new frame, both with the partial waveform (one flash) |
-| Quick-clean limit reached since the last full refresh | Full waveform |
 
 The user picks the limits in Settings → Display. `display_service` owns the
 `RefreshProfile`, persists it in NVS (`display`/`profile`) and hands the panel an
 `EpaperCleanPolicy`; it applies from the next refresh:
 
-| Profile | Partials before a transition cleans | Hard ceiling | Quick cleans before a full waveform |
+| Profile | Partials before a transition cleans | Hard ceiling | Quick cleans before a full waveform is due |
 | --- | --- | --- | --- |
 | Fast | 16 | 40 | 10 |
 | Balanced (default) | 8 | 20 | 10 |
@@ -378,8 +377,12 @@ Every partial counts, including focus moves. Partials that stay on one screen
 (scrolling, focus moves) never flash until the hard ceiling, which triggers a
 quick clean. An update whose frame matches the glass is skipped and counts for
 nothing. `RefreshMode::kFull` is the
-slow, many-flash waveform and is reserved for boot, shutdown, light-sleep entry
-and the Wi-Fi page's manual refresh.
+slow, many-flash waveform and is reserved for boot, shutdown, light-sleep entry,
+display sleep after inactivity when the last column says it is due, and the Wi-Fi
+page's manual refresh. It never runs during use, except to recover from a failed
+refresh. So a long session without a 3-minute pause goes without one; its quick
+cleans drive every pixel away and back, which is expected to be balanced, but
+slow build-up over such a session has not been measured.
 
 Fast, Balanced and Crisp change how often the panel cleans, not how fast one
 update runs. Experimental also shortens the update: `EpaperPanel` writes

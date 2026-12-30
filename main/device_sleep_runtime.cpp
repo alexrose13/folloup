@@ -479,7 +479,9 @@ void ProcessAutoSleepEvent(const device_sleep_service::Event& event)
                 status_bar_runtime::SetSleepIndicatorVisible(false);
                 break;
             }
-            err = display_service::EnterDisplaySleep();
+            // Locking also lands here, right after a button press, while the user is looking.
+            err = display_service::EnterDisplaySleep(
+                event.reason == device_sleep_service::TransitionReason::kInactivity);
             break;
         case device_sleep_service::Action::kWakeDisplay:
             status_bar_runtime::SetSleepIndicatorVisible(false);

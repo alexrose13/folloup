@@ -369,7 +369,7 @@ esp_err_t EpaperPanel::RefreshQuickClean()
     }
     ResetMetrics();
     ESP_RETURN_ON_ERROR(ResumeFromSleep(), kTag, "resume failed");
-    if (RequiresBaseRefresh() || quick_clean_count_ >= clean_policy_.load(std::memory_order_relaxed)->quick_cleans_before_full) {
+    if (RequiresBaseRefresh()) {
         return RefreshFullBase();
     }
 
@@ -420,4 +420,10 @@ bool EpaperPanel::NeedsGhostingFlush() const
 bool EpaperPanel::HasUpdatesSinceFull() const
 {
     return partial_refresh_count_ > 0 || quick_clean_count_ > 0;
+}
+
+bool EpaperPanel::FullCleanDue() const
+{
+    return quick_clean_count_ >=
+           clean_policy_.load(std::memory_order_relaxed)->quick_cleans_before_full;
 }

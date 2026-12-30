@@ -10,13 +10,17 @@ namespace epaper_ui {
 namespace {
 
 constexpr int kMargin = design::spacing::k16;
-constexpr int kContentTopGap = design::spacing::k32;
-constexpr int kWelcomeMiddleGap = design::spacing::k48;
-constexpr int kMiddleMenuGap = design::spacing::k8;
+constexpr int kContentTopGap = design::spacing::k20;
+constexpr int kDateProgressGap = design::spacing::k20;
+constexpr int kProgressMenuGap = design::spacing::k16;
+
+static_assert(kDashboardMenuItemCount <= kDashboardMenuSlotCount);
+static_assert(static_cast<int>(DashboardMenuItem::kBooks) == kDashboardMenuItemCount - 1);
+
 constexpr auto kProgressLabelRole = design::TypographyRole::kLabelSmallBlack;
 
 constexpr std::array<const char*, kDashboardMenuItemCount> kMenuLabels = {
-    "Follow up", "Summarize", "Topics", "Notes", "Todos",
+    "Follow up", "Summarize", "Topics", "Notes", "Todos", "Books",
 };
 
 int PageWidth(int portrait_width)
@@ -24,17 +28,11 @@ int PageWidth(int portrait_width)
     return std::max(0, portrait_width - (2 * kMargin));
 }
 
-WelcomeMessageStyle WelcomeStyle(int width)
+CurrentDateStyle DateStyle()
 {
-    WelcomeMessageStyle style = {};
-    style.title_max_width = width;
-    return style;
-}
-
-CompletionBannerStyle BannerStyle(int width)
-{
-    CompletionBannerStyle style = {};
-    style.width = width;
+    CurrentDateStyle style = {};
+    style.weekday_role = design::TypographyRole::kLabelMediumBlack;
+    style.date_role = design::TypographyRole::kLabelMediumBold;
     return style;
 }
 
@@ -48,7 +46,7 @@ ProgressBarStyle ProgressStyle(int width)
 
 MenuContainerState MenuState(const DashboardPageState& state)
 {
-    return {state.menu.selected_index, kDashboardMenuItemCount};
+    return {state.menu.selected_index, kDashboardMenuSlotCount};
 }
 
 MenuContainerStyle MenuStyle(int width)
@@ -63,31 +61,24 @@ MenuContainerStyle MenuStyle(int width)
 }
 
 struct Layout {
-    UiRect welcome = {};
-    bool shows_banner = false;
-    UiRect middle = {};
+    UiRect date = {};
+    UiRect progress = {};
     int menu_y = 0;
 };
 
-Layout BuildLayout(int portrait_width, int portrait_height, const DashboardPageState& state)
+Layout BuildLayout(int portrait_width, const DashboardPageState& state)
 {
-    (void)portrait_height;
     const int page_width = PageWidth(portrait_width);
-    const int content_top = StatusBarHeight() + kContentTopGap;
 
     Layout layout = {};
-    layout.welcome =
-        WelcomeMessageBounds(kMargin, content_top, state.welcome_message, WelcomeStyle(page_width));
-    const int middle_y = layout.welcome.bottom() + kWelcomeMiddleGap;
-    layout.shows_banner = state.shows_completion_banner;
-    if (layout.shows_banner) {
-        layout.middle = CompletionBannerBounds(kMargin, middle_y, state.completion_banner,
-                                               BannerStyle(page_width));
-    } else {
-        layout.middle =
-            ProgressBarBounds(kMargin, middle_y, state.current_progress, ProgressStyle(page_width));
-    }
-    layout.menu_y = layout.middle.bottom() + kMiddleMenuGap;
+    layout.date = CurrentDateBounds(kMargin, StatusBarHeight() + kContentTopGap,
+                                    state.current_date, DateStyle());
+    // Reserve the line even before the clock is set, so the page doesn't shift once it is.
+    layout.date.height =
+        std::max(layout.date.height, LineHeight(DateStyle().weekday_role));
+    layout.progress = ProgressBarBounds(kMargin, layout.date.bottom() + kDateProgressGap,
+                                        state.current_progress, ProgressStyle(page_width));
+    layout.menu_y = layout.progress.bottom() + kProgressMenuGap;
     return layout;
 }
 
@@ -134,10 +125,11 @@ UiRect DashboardMenuItemBounds(int portrait_width,
                                const DashboardPageState& state,
                                int index)
 {
+    (void)portrait_height;
     if (index < 0 || index >= kDashboardMenuItemCount) {
         return {};
     }
-    const Layout layout = BuildLayout(portrait_width, portrait_height, state);
+    const Layout layout = BuildLayout(portrait_width, state);
     return MenuContainerItemBounds(kMargin, layout.menu_y, MenuState(state),
                                    MenuStyle(PageWidth(portrait_width)), index);
 }
@@ -184,21 +176,13 @@ void DrawDashboardPage(uint8_t* framebuffer,
                   status_bar_state);
 
     const int page_width = PageWidth(portrait_width);
-    const Layout layout = BuildLayout(portrait_width, portrait_height, state);
+    const Layout layout = BuildLayout(portrait_width, state);
 
-    DrawWelcomeMessage(framebuffer, raw_width, raw_height, portrait_width, portrait_height,
-                       layout.welcome.x, layout.welcome.y, state.welcome_message,
-                       WelcomeStyle(page_width));
-
-    if (layout.shows_banner) {
-        DrawCompletionBanner(framebuffer, raw_width, raw_height, portrait_width, portrait_height,
-                             layout.middle.x, layout.middle.y, state.completion_banner,
-                             BannerStyle(page_width));
-    } else {
-        DrawProgressBar(framebuffer, raw_width, raw_height, portrait_width, portrait_height,
-                        layout.middle.x, layout.middle.y, state.current_progress,
-                        ProgressStyle(page_width));
-    }
+    DrawCurrentDate(framebuffer, raw_width, raw_height, portrait_width, portrait_height,
+                    layout.date.x, layout.date.y, state.current_date, DateStyle());
+    DrawProgressBar(framebuffer, raw_width, raw_height, portrait_width, portrait_height,
+                    layout.progress.x, layout.progress.y, state.current_progress,
+                    ProgressStyle(page_width));
 
     for (int index = 0; index < kDashboardMenuItemCount; ++index) {
         const UiRect bounds = MenuContainerItemBounds(kMargin, layout.menu_y, MenuState(state),
@@ -212,7 +196,7 @@ void DrawDashboardPage(uint8_t* framebuffer,
         MenuItemStyle item_style = {};
         item_style.width = bounds.width;
         item_style.height = bounds.height;
-        if (index == kDashboardMenuItemCount - 1) {
+        if (index == kDashboardMenuSlotCount - 1) {
             item_style.bottom_border_thickness = 0;  // no separator under the last row
         }
         DrawMenuItem(framebuffer, raw_width, raw_height, portrait_width, portrait_height, bounds.x,

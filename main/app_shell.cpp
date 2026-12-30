@@ -1334,12 +1334,12 @@ void HandleTimezoneEvent(const timezone_service::Event& event, void*)
                  esp_err_to_name(status_bar_err));
     }
 
-    // Roll the dashboard welcome message over to the next variant when its interval elapses.
+    // Repaint the dashboard when the date it shows has changed.
     if (ScreenActiveForRefresh(display_service::ScreenId::kHome)) {
-        const esp_err_t welcome_err = dashboard_page_runtime::RefreshWelcomeIfRotated();
-        if (welcome_err != ESP_OK && welcome_err != ESP_ERR_INVALID_STATE) {
-            ESP_LOGW(kTag, "Dashboard welcome rotation after time event failed: %s",
-                     esp_err_to_name(welcome_err));
+        const esp_err_t date_err = dashboard_page_runtime::RefreshDateIfChanged();
+        if (date_err != ESP_OK && date_err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(kTag, "Dashboard date refresh after time event failed: %s",
+                     esp_err_to_name(date_err));
         }
     }
 }

@@ -12,6 +12,7 @@
 #include "epaper_ui/keyboard.h"
 #include "epaper_ui/lock_screen.h"
 #include "epaper_ui/settings_page.h"
+#include "epaper_ui/splash_screen.h"
 #include "epaper_ui/card_modal.h"
 #include "epaper_ui/sticky_note.h"
 #include "epaper_ui/toast.h"
@@ -33,7 +34,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "project_assets.h"
 #include "waveshare_board_config.h"
 
 namespace display_service {
@@ -42,7 +42,6 @@ namespace {
 constexpr const char* kTag = "DisplayService";
 constexpr int kPortraitWidth = WAVESHARE_EPD_HEIGHT;
 constexpr int kPortraitHeight = WAVESHARE_EPD_WIDTH;
-constexpr int kSplashLogoGap = design::spacing::k16;
 constexpr uint32_t kDisplayTaskStackWords = 4096;
 
 enum class DisplayCommandType {
@@ -209,86 +208,6 @@ const RenderSnapshot& CaptureRenderSnapshot()
     snapshot.toast = s_toast_state;
     snapshot.sticky_note = s_sticky_note_state;
     return snapshot;
-}
-
-bool AssetPixelSet(const EmbeddedImageAsset& asset, int x, int y)
-{
-    if (asset.data == nullptr || x < 0 || y < 0 || x >= asset.width || y >= asset.height) {
-        return false;
-    }
-
-    const size_t byte_index =
-        static_cast<size_t>(y) * asset.stride_bytes + static_cast<size_t>(x / 8);
-    const uint8_t bit_mask = static_cast<uint8_t>(0x80U >> (x & 0x07));
-    return (asset.data[byte_index] & bit_mask) != 0;
-}
-
-void DrawRawPixel(uint8_t* framebuffer, int x, int y, bool black)
-{
-    if (framebuffer == nullptr || x < 0 || y < 0 || x >= WAVESHARE_EPD_WIDTH ||
-        y >= WAVESHARE_EPD_HEIGHT) {
-        return;
-    }
-
-    const size_t index = static_cast<size_t>(y) * (WAVESHARE_EPD_WIDTH / 8) +
-                         static_cast<size_t>(x / 8);
-    const uint8_t mask = static_cast<uint8_t>(0x80U >> (x & 0x07));
-    if (black) {
-        framebuffer[index] &= static_cast<uint8_t>(~mask);
-    } else {
-        framebuffer[index] |= mask;
-    }
-}
-
-void DrawPortraitPixel(uint8_t* framebuffer, int x, int y, bool black)
-{
-    if (x < 0 || y < 0 || x >= kPortraitWidth || y >= kPortraitHeight) {
-        return;
-    }
-
-    const int raw_x = y;
-    const int raw_y = WAVESHARE_EPD_HEIGHT - 1 - x;
-    DrawRawPixel(framebuffer, raw_x, raw_y, black);
-}
-
-void DrawPortraitMonoAsset(uint8_t* framebuffer, int x, int y, const EmbeddedImageAsset* asset)
-{
-    if (framebuffer == nullptr || asset == nullptr || asset->format != ImageFormat::kMono1) {
-        return;
-    }
-
-    for (int row = 0; row < asset->height; ++row) {
-        for (int col = 0; col < asset->width; ++col) {
-            if (AssetPixelSet(*asset, col, row)) {
-                DrawPortraitPixel(framebuffer, x + col, y + row, true);
-            }
-        }
-    }
-}
-
-void DrawSplashScreen(uint8_t* framebuffer)
-{
-    const EmbeddedImageAsset* followup_logo =
-        project_assets::GetLogo(EmbeddedLogoId::kFollowupLogo);
-    const EmbeddedImageAsset* alxv_logo =
-        project_assets::GetLogo(EmbeddedLogoId::kAlxvLabsLogo);
-    if (framebuffer == nullptr || followup_logo == nullptr || alxv_logo == nullptr) {
-        return;
-    }
-
-    const int content_width = std::max<int>(followup_logo->width, alxv_logo->width);
-    const int content_height = static_cast<int>(followup_logo->height) + kSplashLogoGap +
-                               static_cast<int>(alxv_logo->height);
-    const int content_x = (kPortraitWidth - content_width) / 2;
-    const int content_y = (kPortraitHeight - content_height) / 2;
-
-    const int followup_x = content_x + (content_width - followup_logo->width) / 2;
-    const int followup_y = content_y;
-    DrawPortraitMonoAsset(framebuffer, followup_x, followup_y, followup_logo);
-
-    const int alxv_x = content_x + (content_width - alxv_logo->width) / 2;
-    const int alxv_y = followup_y + followup_logo->height + kSplashLogoGap;
-    DrawPortraitMonoAsset(framebuffer, alxv_x, alxv_y, alxv_logo);
 }
 
 void DrawCurrentOverlays(uint8_t* framebuffer, const RenderSnapshot& snapshot)
@@ -1162,7 +1081,8 @@ esp_err_t ApplyStartupSplash()
 {
     EpaperPanel& panel = Panel();
     panel.Clear(true);
-    DrawSplashScreen(panel.framebuffer());
+    epaper_ui::DrawSplashScreen(panel.framebuffer(), WAVESHARE_EPD_WIDTH, WAVESHARE_EPD_HEIGHT,
+                                kPortraitWidth, kPortraitHeight);
 
     RefreshBusyGuard refresh_busy;
     const esp_err_t err = panel.RefreshFullBase();

@@ -204,12 +204,12 @@ NavigationModel BuildSettingsTopicsPageNavigationModel(int topic_count)
     return model;
 }
 
-NavigationModel BuildDashboardPageNavigationModel()
+NavigationModel BuildDashboardPageNavigationModel(int menu_item_count)
 {
     NavigationModel model = {};
     model.scope = NavigationScope::kDashboard;
 
-    for (int index = 0; index < 5; ++index) {
+    for (int index = 0; index < menu_item_count; ++index) {
         AddItem(model, NavigationItemSection::kDashboardPageMenu,
                 NavigationItemRole::kDashboardMenuItem, index);
     }

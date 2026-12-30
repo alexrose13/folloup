@@ -1343,7 +1343,7 @@ Current scope:
 - initialize the raw panel on its dedicated SPI3 bus (the panel is fed by the
   AXP2101 rails, so there is no GPIO power-enable to assert)
 - initialize the raw SSD1677 panel driver
-- render the startup splash with `RefreshFullBase()`
+- render the startup splash (the product name, `epaper_ui::DrawSplashScreen`) with `RefreshFullBase()`
 - own the current portrait framebuffer surface and its refresh policy
 - render the current active screen (the dashboard home, onboarding, any feature
   page, or the lock screen) together with the appropriate UI chrome

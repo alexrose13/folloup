@@ -225,15 +225,6 @@ inline constexpr int kSegmentGap = spacing::k8;
 
 }  // namespace current_date
 
-namespace welcome_message {
-
-inline constexpr int kSectionGap = spacing::k2;
-inline constexpr int kIconSize = icon::k44;
-inline constexpr int kIconGap = spacing::k8;
-inline constexpr int kIconYOffset = 6;
-
-}  // namespace welcome_message
-
 namespace current_progress {
 
 inline constexpr int kSectionGap = spacing::k48;
@@ -333,14 +324,6 @@ inline constexpr int kFocusGap = spacing::k4;
 
 }  // namespace toggle
 
-namespace dashboard_page_menu {
-
-inline constexpr int kUtilityItemCount = 0;
-inline constexpr int kUtilityItemGap = spacing::k8;
-inline constexpr int kMainItemCount = 5;
-
-}  // namespace dashboard_page_menu
-
 namespace badge {
 
 inline constexpr int kHeight = 32;
@@ -349,19 +332,6 @@ inline constexpr int kBorderThickness = 2;
 inline constexpr int kHorizontalPadding = spacing::k8;
 
 }  // namespace badge
-
-namespace completion_banner {
-
-inline constexpr int kMinHeight = global_footer::kButtonSize + (2 * spacing::k8);
-inline constexpr int kPadding = spacing::k8;
-inline constexpr int kContentGap = spacing::k16;
-inline constexpr int kIconContainerSize = global_footer::kButtonSize;
-inline constexpr int kIconSize = icon::k44;
-inline constexpr int kIconBorderThickness = spacing::k4;
-inline constexpr int kLeftCornerRadius = global_footer::kButtonSize;
-inline constexpr int kRightCornerRadius = spacing::k8;
-
-}  // namespace completion_banner
 
 namespace tag {
 

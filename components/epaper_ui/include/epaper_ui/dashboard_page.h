@@ -4,17 +4,20 @@
 #include <cstdint>
 #include <string>
 
-#include "epaper_ui/completion_banner.h"
+#include "epaper_ui/current_date.h"
 #include "epaper_ui/global_footer.h"
 #include "epaper_ui/menu_item.h"
 #include "epaper_ui/progress_bar.h"
 #include "epaper_ui/status_bar.h"
-#include "epaper_ui/welcome_message.h"
 
 namespace epaper_ui {
 
-// The dashboard's main menu has five fixed items; Follow up / Notes / Todos can show a badge.
-inline constexpr int kDashboardMenuItemCount = 5;
+// Focusable rows of the dashboard's main menu; Follow up / Notes / Todos can show a badge.
+inline constexpr int kDashboardMenuItemCount = 6;
+
+// Rows the layout reserves space for. The ones past kDashboardMenuItemCount are blank and
+// can't be focused; they hold room for future items.
+inline constexpr int kDashboardMenuSlotCount = 7;
 
 // Fixed slot order of the dashboard menu (must match kMenuLabels in dashboard_page.cpp).
 enum class DashboardMenuItem : int {
@@ -23,6 +26,7 @@ enum class DashboardMenuItem : int {
     kTopics,
     kNotes,
     kTodos,
+    kBooks,  // placeholder: no page yet, so it falls back to the "Coming soon" toast
 };
 
 struct DashboardPageMenuState {
@@ -39,9 +43,7 @@ struct DashboardPageMenuState {
 
 struct DashboardPageState {
     int navigation_focus_index = -1;
-    WelcomeMessageState welcome_message = {};
-    bool shows_completion_banner = false;
-    CompletionBannerState completion_banner = {};
+    CurrentDateState current_date = {};
     ProgressBarState current_progress = {};
     DashboardPageMenuState menu = {};
 

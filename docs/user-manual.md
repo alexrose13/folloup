@@ -133,9 +133,9 @@ the status bar shows how many are waiting.
 
 Home is Folloup's dashboard. Near the top you'll see:
 
+- Today's date.
 - A **task tracker** — "`done`/`total` completed" with a progress bar, or
   "No tasks yet" if you haven't tagged anything as a Task.
-- Today's date and a rotating welcome message.
 
 Below that is the main menu, in this order:
 
@@ -145,6 +145,10 @@ Below that is the main menu, in this order:
 - **Topics** — browse everything tagged with a given [topic](#topics).
 - **Notes** (badge shows how many) — your Note and Idea recordings.
 - **Todos** (badge shows how many) — your Task recordings.
+- **Books** — a placeholder for a future reader. Selecting it only shows
+  "Coming soon".
+
+The blank space under Books is reserved for one more item.
 
 Move between them by tilting the rocker, and open one with Select (pressing
 the rocker in). From any of them, tap the Record button to come back.

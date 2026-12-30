@@ -127,7 +127,7 @@ NavigationModel BuildTimePageNavigationModel();
 NavigationModel BuildSettingsStoragePageNavigationModel();
 NavigationModel BuildSettingsTodosPageNavigationModel();
 NavigationModel BuildSettingsTopicsPageNavigationModel(int topic_count);
-NavigationModel BuildDashboardPageNavigationModel();
+NavigationModel BuildDashboardPageNavigationModel(int menu_item_count);
 NavigationModel BuildTopicsBrowsePageNavigationModel(int topic_count);
 NavigationModel BuildTopicEntriesPageNavigationModel(int timeline_group_count);
 NavigationModel BuildSummarizePageNavigationModel();

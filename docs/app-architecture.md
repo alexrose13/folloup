@@ -585,7 +585,8 @@ Current app-level button interactions are:
   its source page and every other page has a fixed parent. It is inert on Home
   and the lock screen. A select modal closed this way reports
   `select_modal_cancelled`, and `app_shell` clears every owner's pending state so
-  the next submission is not routed to a stale owner.
+  the next submission is not routed to a stale owner. It does the same when `PWR`
+  closes the modal and when the recording tag menu replaces it.
 - Pressing and **holding** `DOWN` (a long-press) is the app-wide "exit an entered
   control" gesture, handled per screen: it backs out of a control the user has
   stepped into -- e.g. an entered scroll container / timeline item list on the
@@ -826,13 +827,18 @@ kIdle -> kArmed -> kStartCue -> kRecording -> kSaving -> kStopCue
   (`s_finish_pending_after_start_cue`); without that, a hold barely longer than
   the cue would never stop.
 - **kSaving** — release finishes capture. The writer task flushes the last audio to
-  SD, then announces the clip.
+  SD, then announces the clip. `app_shell` handles the release before anything that can
+  swallow a button event (overlays, the lock screen, `IsWriteBusy`); a lost release would
+  leave the take running to its 10-minute limit.
 - **kStopCue** — plays the stop cue (`SoundCue::kInterrupt`).
 - **kAwaitingTagSelection** — the tag menu opens. **The take is already on SD, as
   a temporary `recordings/take_*.wav`, but is not in the archive yet.** Choosing
   Note, Task or Idea renames it into the archive (`kSaving` again) and writes its
   metadata; `Discard` and `Topic` delete it. The archive scan only looks at
-  `.json` sidecars, so an untagged take never shows up as a recording.
+  `.json` sidecars, so an untagged take never shows up as a recording. A new take is
+  refused until this one is resolved, so locking or shutting down with the menu open
+  saves it as a Note (`SaveWaitingTakeAsNote`). A menu that opened while locked stays
+  open through the unlock.
 
 Audio streams to the card as it is captured. The WAV header is rewritten with
 every batch, so if power is lost mid-take the file is still playable up to about
@@ -1170,7 +1176,10 @@ Current app-shell usage on top of those low-level events is:
 - `UP` / `DOWN` press down: move roving focus (wraparound), one step per press.
   A plain `UP` / `DOWN` single click (the release) is inert.
 - rocker-middle `FN` single click: activate / submit the focused item
-- `BOOT` single click: go back one level (inert on Home and the lock screen)
+- `BOOT` single click: go back one level (inert on Home and the lock screen).
+  `button_service` reports it on every release short of a hold, and no repeat or
+  double click, because iot_button waits out a second press and reports nothing for
+  three quick taps
 - hold `DOWN` (long-press): app-wide "exit an entered control" gesture, handled
   per screen (no-op at the app level; replaced the former `DOWN` double-click)
 - short `PWR` press: toggle the lock screen (an AXP2101 interrupt, not a GPIO button)
@@ -1310,6 +1319,9 @@ the change.
   `usb_storage_backend::ReturnPortToSerial()` does, on leaving the mode and once
   early at boot: the switch survives a restart, and without it the board can't be
   flashed until its power is cut
+- refuse app access to the card (`RunWithMountedFilesystem`) while OTG is active: the
+  driver would allow a second mount, and two owners corrupt the filesystem.
+  `transcription_retry_service` pauses meanwhile
 - log mount status, total/free bytes, and a small root directory preview
 - write/read `/sdcard/SDPROBE.TXT` once as a bring-up probe
 

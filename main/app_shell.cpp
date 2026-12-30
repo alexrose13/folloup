@@ -1101,6 +1101,8 @@ void OpenFinishedTranscript(const std::string& recording_id)
     }
 }
 
+void ClearPendingSelectModals();
+
 void HandleRecordingSessionEvent(const recording_session_service::Event& event, void*)
 {
     ESP_LOGI(kTag,
@@ -1134,10 +1136,8 @@ void HandleRecordingSessionEvent(const recording_session_service::Event& event, 
 
     switch (event.snapshot.phase) {
         case recording_session_service::Phase::kAwaitingTagSelection: {
-            time_page_runtime::ClearPendingSelectModal();
-            settings_todos_page_runtime::ClearPendingSelectModal();
-            display_mode_runtime::ClearPendingSelectModal();
-            reader_page_runtime::ClearPendingSelectModal();
+            // This menu replaces any that is open, whose owner must not claim the answer.
+            ClearPendingSelectModals();
             const esp_err_t err =
                 overlay_runtime::ShowSelectModal(BuildRecordingTagSelectModalState());
             FlushOverlayFeedback();
@@ -1338,6 +1338,11 @@ void HandleStorageEvent(const storage_service::Event& event, void*)
             case storage_service::OperationPhase::kSucceeded:
                 overlay_err = entering ? overlay_runtime::ShowStorageModalUsbActive()
                                        : overlay_runtime::DismissStorageModal();
+                if (!entering) {
+                    // The computer may have changed the recordings, and retries paused meanwhile.
+                    recording_archive_service::RefreshAsync();
+                    transcription_retry_service::ScheduleRetry();
+                }
                 break;
             case storage_service::OperationPhase::kFailed:
                 overlay_err = overlay_runtime::ShowStorageModalUsbError();
@@ -1524,6 +1529,15 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
              ButtonIdName(event.button), ButtonEventName(event.event),
              static_cast<unsigned long>(event.pressed_ms));
 
+    // Letting go of Record ends the take whatever else is going on. Everything below can swallow the
+    // event: a menu or card that opened meanwhile, a locked screen, or the SD card being in use.
+    if (event.button == button_service::ButtonId::kAction &&
+        event.event == button_service::ButtonEvent::kPressUp &&
+        recording_session_service::HandlePowerPressUp(BuildRecordingSessionContext())) {
+        device_sleep_runtime::NotifyUserActivity();
+        return;
+    }
+
     const app_interaction::InputResult overlay_result =
         input_focus_runtime::HandleButtonEvent(event);
     PlayInteractionFeedback(overlay_result);
@@ -1581,6 +1595,7 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
         }
     }
     if (overlay_result.request_shutdown && s_shutdown_task != nullptr) {
+        (void)recording_session_service::SaveWaitingTakeAsNote();
         xTaskNotifyGive(s_shutdown_task);
     }
     if (overlay_result.consumed) {
@@ -1612,9 +1627,9 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
         return;
     }
 
-    // The ACTION press/hold gesture (arm on press-down, start on long-press,
-    // stop/cancel on release) is a global recording control, so it must be
-    // evaluated before per-screen page input. A tap (single click) falls through
+    // The ACTION press/hold gesture (arm on press-down, start on long-press;
+    // the release is handled at the top) is a global recording control, so it
+    // must be evaluated before per-screen page input. A tap (single click) falls through
     // the switch's default below to page input, where it means "back".
     if (event.button == button_service::ButtonId::kAction) {
         const recording_session_service::Context recording_context =
@@ -1626,9 +1641,6 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
                 break;
             case button_service::ButtonEvent::kLongPressStart:
                 handled = recording_session_service::HandlePowerLongPressStart(recording_context);
-                break;
-            case button_service::ButtonEvent::kPressUp:
-                handled = recording_session_service::HandlePowerPressUp(recording_context);
                 break;
             default:
                 break;
@@ -1718,10 +1730,21 @@ void HandlePowerKeyPress(power_key_runtime::Press press, void*)
 
     // Clear any overlay that captures input first, so unlocking never lands the user back
     // in a keyboard or select list whose context is long gone.
-    (void)overlay_runtime::DismissSelectModal();
+    const bool was_active = lock_screen_runtime::IsActive();
+    const bool take_waiting = recording_session_service::IsAwaitingTagSelection();
+    // The exception is the save menu of a take that finished while locked: unlocking is how the
+    // user gets to it.
+    if (!was_active || !take_waiting) {
+        (void)overlay_runtime::DismissSelectModal();
+        ClearPendingSelectModals();
+        if (take_waiting) {
+            // Saving needs more stack than the PMIC interrupt task has.
+            InputCallbackDispatcher::GetInstance().Dispatch(
+                []() { (void)recording_session_service::SaveWaitingTakeAsNote(); });
+        }
+    }
     (void)overlay_runtime::DismissKeyboard();
 
-    const bool was_active = lock_screen_runtime::IsActive();
     const esp_err_t err = lock_screen_runtime::Toggle();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGW(kTag, "Power key lock toggle failed: %s", esp_err_to_name(err));

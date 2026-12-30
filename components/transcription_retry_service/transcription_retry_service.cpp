@@ -18,6 +18,7 @@
 #include "gemini_service.h"
 #include "recording_archive_service.h"
 #include "recording_service.h"
+#include "storage_service.h"
 #include "transcription_service.h"
 
 namespace transcription_retry_service {
@@ -202,6 +203,11 @@ ItemOutcome RetryOne(const std::string& recording_id)
         vTaskDelay(pdMS_TO_TICKS(kPollIntervalMs));
     }
 
+    // Keep the result until the computer gives the card back; saving now would lose it.
+    while (storage_service::IsUsbModeActive()) {
+        vTaskDelay(pdMS_TO_TICKS(kPollIntervalMs));
+    }
+
     const transcription_service::Result& result = pending->result;
     if (!result.success) {
         if (result.retryable && !IsNetworkConnected()) {
@@ -273,6 +279,9 @@ BatchCounts ProcessQueue()
         }
 
         for (const std::string& recording_id : queue) {
+            if (storage_service::IsUsbModeActive()) {
+                return counts;  // app_shell schedules another retry when OTG ends
+            }
             const ItemOutcome outcome = RetryOne(recording_id);
             if (outcome == ItemOutcome::kStopBatch) {
                 return counts;
@@ -298,7 +307,8 @@ BatchCounts ProcessQueue()
 
 bool CanRetryNow()
 {
-    return IsNetworkConnected() && gemini_service::HasApiKey() &&
+    return !storage_service::IsUsbModeActive() && IsNetworkConnected() &&
+           gemini_service::HasApiKey() &&
            recording_archive_service::GetSnapshot().pending_transcription_count > 0;
 }
 

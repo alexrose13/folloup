@@ -97,6 +97,13 @@ bool ToButtonEvent(button_event_t event, ButtonEvent* out_event)
     }
 }
 
+// ACTION's tap means "back". iot_button reports a click only once no second press has followed, and
+// none at all for three quick taps, so for this key every release short of a hold is a click.
+bool ClicksOnRelease(ButtonId id)
+{
+    return id == ButtonId::kAction;
+}
+
 void ButtonEventCallback(void* button_handle, void* user_data)
 {
     const auto* context = static_cast<const ButtonContext*>(user_data);
@@ -119,6 +126,11 @@ void ButtonEventCallback(void* button_handle, void* user_data)
         event_info.event = app_event;
         event_info.pressed_ms = pressed_ms;
         s_event_handler(event_info, s_event_handler_context);
+        if (ClicksOnRelease(context->id) && app_event == ButtonEvent::kPressUp &&
+            pressed_ms < context->long_press_ms) {
+            event_info.event = ButtonEvent::kSingleClick;
+            s_event_handler(event_info, s_event_handler_context);
+        }
     }
 }
 
@@ -175,6 +187,11 @@ esp_err_t CreateButton(ButtonContext* context)
         BUTTON_LONG_PRESS_UP,
     };
     for (button_event_t event : events) {
+        if (ClicksOnRelease(context->id) &&
+            (event == BUTTON_PRESS_REPEAT || event == BUTTON_SINGLE_CLICK ||
+             event == BUTTON_DOUBLE_CLICK)) {
+            continue;
+        }
         err = RegisterEvent(context, event);
         if (first_error == ESP_OK && err != ESP_OK) {
             first_error = err;

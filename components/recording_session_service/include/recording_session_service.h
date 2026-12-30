@@ -114,6 +114,12 @@ bool HandlePowerPressDown(const Context& context);
 bool HandlePowerLongPressStart(const Context& context);
 bool HandlePowerPressUp(const Context& context);
 bool SubmitTagSelection(int selected_index);
+// A finished take is waiting for a choice in the tag menu.
+bool IsAwaitingTagSelection();
+// For when the tag menu goes away without a choice: keeps the waiting take as a note, because
+// recording stays blocked until it is resolved. Writes to SD, so it needs a task with the stack
+// for that. Does nothing if no take is waiting.
+bool SaveWaitingTakeAsNote();
 // Re-run transcription on an already-archived recording (e.g. an audio-only idea). Reuses the
 // live transcription pipeline: on success the transcript is saved to SD and the usual toasts
 // fire. If the transcription slot is taken or Gemini isn't reachable, the recording is queued for

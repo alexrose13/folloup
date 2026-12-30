@@ -43,7 +43,8 @@ A few things worth knowing up front:
   **Select** in this manual — selects/confirms. It's the only control that
   does.
 - **The Record button does double duty.** A quick tap goes back. Press and
-  *hold* it, and it starts recording instead.
+  *hold* it, and it starts recording instead. Several quick taps go back
+  several levels.
 - **Back goes up one level at a time.** It first closes whatever is on top
   (a menu, the keyboard, a sticky note), then leaves an open list, scroll
   area, or switch, then returns to the page above: a Settings page goes to
@@ -119,6 +120,10 @@ This is the core interaction:
      afterward.
    - **Discard** — throws the recording away. The file is
      deleted from the SD card.
+
+   If you lock or shut down Folloup instead of choosing, the recording is
+   saved as a **Note**. If you locked it before the menu appeared, the menu
+   is still there when you unlock.
 5. If you tagged it Note, Task, or Idea, and Folloup has WiFi and a
    Gemini key configured, it transcribes the recording in the
    background — you'll see a brief "Transcribing recording..." message,
@@ -425,6 +430,7 @@ The longer, repeated flashing does not run while you are using Folloup.
    explicitly **Disable OTG mode** to get it back (there's no accidental
    way out of this while the cable's connected — that's intentional, so
    Folloup doesn't touch the card while your computer has it mounted).
+   Recordings still waiting to be transcribed wait until you do.
 3. **Format SD** — erases the SD card completely. Folloup asks you to
    confirm ("Formatting the SD card will erase everything on the card") —
    there's no undo once you confirm.

@@ -28,7 +28,8 @@ lives in `docs/waveshare-epaper-hardware-spec.md`.
 
 ## Commands
 
-This is an ESP-IDF project; there is no unit test suite. **Do not automatically
+This is an ESP-IDF project; there is no unit test suite, apart from a PC
+check for the EPUB engine (`components/epub_engine/test/run.sh book.epub`). **Do not automatically
 run builds** — only build when the user explicitly asks, and reuse the
 existing `build/` directory rather than creating a new one (see `AGENTS.md`).
 
@@ -114,8 +115,8 @@ feature controllers/API helpers).
   `axp2101` + `pcf85063`).
 - `epaper_ui` — reusable e-paper presentation primitives (status bar, footer,
   modals, toast, keyboard, timeline list, sticky note, ~55 widgets) *and* all
-  full page renderers. It depends on `design_tokens` + `project_assets` only,
-  never on app services — page renderers live here (not in `main/`) because
+  full page renderers. It depends on `design_tokens` + `project_assets` + `book_text`
+  only, never on app services — page renderers live here (not in `main/`) because
   `display_service`, a component, draws them and cannot depend on `main`.
 - `design_tokens` — header-only shared spacing/grayscale/typography/sizing
   constants.
@@ -132,7 +133,8 @@ app/main -> power_service -> board -> axp2101 / pcf85063 -> ESP-IDF I2C/GPIO dri
          -> imu_service -> board -> qmi8658 -> ESP-IDF I2C driver
 ```
 
-`epaper_ui` -> `design_tokens` + `project_assets` (never app services).
+`epaper_ui` -> `design_tokens` + `project_assets` + `book_text` (never app services).
+`book_service` -> `epub_engine` -> `book_text`; see "Reading Books" there for the EPUB reader.
 Full detail: "Dependency Direction" in `docs/app-architecture.md`.
 
 ### Screens, overlays, and the refresh system (the trickiest part of this codebase)
@@ -140,7 +142,7 @@ Full detail: "Dependency Direction" in `docs/app-architecture.md`.
 - Screens (`ScreenId`) are mutually exclusive full-screen underlays: `kHome`
   (dashboard), `kOnboarding`, `kVibeCheck`, `kSummarize`, `kNotes`/`kTodos`/
   `kFollowUp` (two-level timelines), `kDetails`, `kSettings`, `kWifi`, `kTime`,
-  `kLockScreen`.
+  `kBooks`, `kReader`, `kLockScreen`.
 - Overlays composite on top, z-order keyboard → toast → select modal → card
   modal → sticky note. Every page-owned screen implements a shared touch
   contract: `resolve_touch_target` / `focus_touch_target` /
@@ -275,7 +277,8 @@ always take precedence over built-in sdkconfig credentials.
   what a power-key press or a sound cue *means* belongs in `main/` or
   `feedback_service`, not the driver.
 - Don't hand-edit generated files: `components/project_assets/generated_*`,
-  `components/epaper_ui/generated_epaper_fonts.*`, and
+  `components/epaper_ui/generated_epaper_fonts.*`,
+  `components/book_text/generated_book_fonts.cpp`, and
   `components/wifi_service/portal/*` (regenerate via the scripts/build steps
   above instead).
 - `GPIO0` (`ACTION`/BOOT button) is the boot/download strap pin and must read

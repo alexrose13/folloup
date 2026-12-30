@@ -27,7 +27,7 @@ struct PendingSurface {
     bool pending = false;
 };
 
-constexpr size_t kSurfaceCount = 19;
+constexpr size_t kSurfaceCount = 21;
 
 std::mutex s_mutex;
 std::array<PendingSurface, kSurfaceCount> s_pending = {};
@@ -75,6 +75,10 @@ size_t SurfaceIndex(SurfaceKey key)
             return 17;
         case SurfaceKey::kSettingsTopicsPage:
             return 18;
+        case SurfaceKey::kBooksPage:
+            return 19;
+        case SurfaceKey::kReaderPage:
+            return 20;
         default:
             return 0;
     }
@@ -121,6 +125,10 @@ const char* SurfaceName(SurfaceKey key)
             return "settings_todos_page";
         case SurfaceKey::kSettingsTopicsPage:
             return "settings_topics_page";
+        case SurfaceKey::kBooksPage:
+            return "books_page";
+        case SurfaceKey::kReaderPage:
+            return "reader_page";
         default:
             return "unknown";
     }
@@ -167,6 +175,10 @@ const char* SurfaceNameForIndex(size_t index)
             return "settings_todos_page";
         case 18:
             return "settings_topics_page";
+        case 19:
+            return "books_page";
+        case 20:
+            return "reader_page";
         default:
             return "unknown";
     }
@@ -189,6 +201,14 @@ void AppendSource(char* buf, size_t buf_size, const char* name)
 // keyed UI-refresh queue and the in-task command queue merge identically.
 using display_service::MergeOverlayRefreshPolicy;
 using display_service::MergeRefreshRequest;
+
+// The reader draws neither, so a clock tick or a Wi-Fi change must not redraw a page being read.
+bool IsHiddenOnCurrentScreen(size_t index)
+{
+    return (index == SurfaceIndex(SurfaceKey::kStatusBar) ||
+            index == SurfaceIndex(SurfaceKey::kFooter)) &&
+           display_service::GetCurrentScreen() == display_service::ScreenId::kReader;
+}
 
 void UiRefreshTask(void*)
 {
@@ -230,7 +250,7 @@ void UiRefreshTask(void*)
                         merged_overlay_refresh_policy, surface.overlay_refresh_policy);
                     AppendSource(overlay_source, sizeof(overlay_source),
                                  SurfaceNameForIndex(index));
-                } else {
+                } else if (!IsHiddenOnCurrentScreen(index)) {
                     if (any_screen_refresh) {
                         merged_refresh_request = MergeRefreshRequest(merged_refresh_request,
                                                                      surface.refresh_request);

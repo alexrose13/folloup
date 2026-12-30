@@ -350,4 +350,17 @@ NavigationModel BuildDetailsPageNavigationModel(bool with_transcribe)
     return model;
 }
 
+NavigationModel BuildBooksPageNavigationModel(int book_count)
+{
+    NavigationModel model = {};
+    model.scope = NavigationScope::kBooks;
+
+    for (int index = 0; index < book_count; ++index) {
+        AddItem(model, NavigationItemSection::kBooksPageControls, NavigationItemRole::kBooksPageRow,
+                index);
+    }
+    AddFooterItems(model, /*is_home_screen=*/false);
+    return model;
+}
+
 }  // namespace page_navigation

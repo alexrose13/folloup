@@ -26,7 +26,7 @@ enum class DashboardMenuItem : int {
     kTopics,
     kNotes,
     kTodos,
-    kBooks,  // placeholder: no page yet, so it falls back to the "Coming soon" toast
+    kBooks,
 };
 
 struct DashboardPageMenuState {

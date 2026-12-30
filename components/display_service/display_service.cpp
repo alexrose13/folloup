@@ -107,6 +107,8 @@ epaper_ui::WifiPageState s_wifi_page_state = {};
 epaper_ui::TimePageState s_time_page_state = {};
 epaper_ui::DashboardPageState s_dashboard_page_state = {};
 epaper_ui::TopicsBrowsePageState s_topics_browse_page_state = {};
+epaper_ui::BooksPageState s_books_page_state = {};
+epaper_ui::ReaderPageState s_reader_page_state = {};
 epaper_ui::TopicEntriesPageState s_topic_entries_page_state = {};
 epaper_ui::SummarizePageState s_summarize_page_state = {};
 epaper_ui::NotesPageState s_notes_page_state = {};
@@ -134,6 +136,8 @@ struct RenderSnapshot {
     epaper_ui::TimePageState time_page = {};
     epaper_ui::DashboardPageState dashboard_page = {};
     epaper_ui::TopicsBrowsePageState topics_browse_page = {};
+    epaper_ui::BooksPageState books_page = {};
+    epaper_ui::ReaderPageState reader_page = {};
     epaper_ui::TopicEntriesPageState topic_entries_page = {};
     epaper_ui::SummarizePageState summarize_page = {};
     epaper_ui::NotesPageState notes_page = {};
@@ -251,6 +255,8 @@ const RenderSnapshot& CaptureRenderSnapshot()
     snapshot.time_page = s_time_page_state;
     snapshot.dashboard_page = s_dashboard_page_state;
     snapshot.topics_browse_page = s_topics_browse_page_state;
+    snapshot.books_page = s_books_page_state;
+    snapshot.reader_page = s_reader_page_state;
     snapshot.topic_entries_page = s_topic_entries_page_state;
     snapshot.summarize_page = s_summarize_page_state;
     snapshot.notes_page = s_notes_page_state;
@@ -438,6 +444,32 @@ void DrawTopicsBrowseUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapsh
                                     snapshot.topics_browse_page,
                                     snapshot.status_bar,
                                     snapshot.global_footer);
+}
+
+void DrawBooksUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
+{
+    EpaperPanel& panel = Panel();
+    panel.Clear(true);
+    epaper_ui::DrawBooksPage(framebuffer,
+                             WAVESHARE_EPD_WIDTH,
+                             WAVESHARE_EPD_HEIGHT,
+                             kPortraitWidth,
+                             kPortraitHeight,
+                             snapshot.books_page,
+                             snapshot.status_bar,
+                             snapshot.global_footer);
+}
+
+void DrawReaderUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
+{
+    EpaperPanel& panel = Panel();
+    panel.Clear(true);
+    epaper_ui::DrawReaderPage(framebuffer,
+                              WAVESHARE_EPD_WIDTH,
+                              WAVESHARE_EPD_HEIGHT,
+                              kPortraitWidth,
+                              kPortraitHeight,
+                              snapshot.reader_page);
 }
 
 void DrawTopicEntriesUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
@@ -814,6 +846,46 @@ esp_err_t ApplyTopicsBrowse(RefreshMode refresh_mode)
     return ESP_OK;
 }
 
+esp_err_t ApplyBooks(RefreshMode refresh_mode)
+{
+    const RenderSnapshot& snapshot = CaptureRenderSnapshot();
+    EpaperPanel& panel = Panel();
+    DrawBooksUnderlay(panel.framebuffer(), snapshot);
+    CaptureUnderlaySnapshot(panel.framebuffer());
+    DrawCurrentOverlays(panel.framebuffer(), snapshot);
+
+    // Before driving the panel, for the reason given in ApplyTopicsBrowse.
+    s_current_screen.store(ScreenId::kBooks, std::memory_order_relaxed);
+    RefreshBusyGuard refresh_busy;
+    const esp_err_t err = RefreshForMode(panel, refresh_mode);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    LogMetrics(panel.metrics());
+    return ESP_OK;
+}
+
+esp_err_t ApplyReader(RefreshMode refresh_mode)
+{
+    const RenderSnapshot& snapshot = CaptureRenderSnapshot();
+    EpaperPanel& panel = Panel();
+    DrawReaderUnderlay(panel.framebuffer(), snapshot);
+    CaptureUnderlaySnapshot(panel.framebuffer());
+    DrawCurrentOverlays(panel.framebuffer(), snapshot);
+
+    // Before driving the panel, for the reason given in ApplyTopicsBrowse.
+    s_current_screen.store(ScreenId::kReader, std::memory_order_relaxed);
+    RefreshBusyGuard refresh_busy;
+    const esp_err_t err = RefreshForMode(panel, refresh_mode);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    LogMetrics(panel.metrics());
+    return ESP_OK;
+}
+
 esp_err_t ApplyTopicEntries(RefreshMode refresh_mode)
 {
     const RenderSnapshot& snapshot = CaptureRenderSnapshot();
@@ -1094,6 +1166,12 @@ esp_err_t RefreshCurrentScreenRegionLocked()
         case ScreenId::kTopicsBrowse:
             DrawTopicsBrowseUnderlay(panel.framebuffer(), snapshot);
             break;
+        case ScreenId::kBooks:
+            DrawBooksUnderlay(panel.framebuffer(), snapshot);
+            break;
+        case ScreenId::kReader:
+            DrawReaderUnderlay(panel.framebuffer(), snapshot);
+            break;
         case ScreenId::kTopicEntries:
             DrawTopicEntriesUnderlay(panel.framebuffer(), snapshot);
             break;
@@ -1172,6 +1250,10 @@ esp_err_t RefreshCurrentScreenLocked(RefreshMode refresh_mode)
             return ApplyTime(refresh_mode);
         case ScreenId::kTopicsBrowse:
             return ApplyTopicsBrowse(refresh_mode);
+        case ScreenId::kBooks:
+            return ApplyBooks(refresh_mode);
+        case ScreenId::kReader:
+            return ApplyReader(refresh_mode);
         case ScreenId::kTopicEntries:
             return ApplyTopicEntries(refresh_mode);
         case ScreenId::kSummarize:
@@ -1281,6 +1363,10 @@ void DisplayTask(void*)
                 err = ApplyTime(command.refresh_request.refresh_mode);
             } else if (command.screen == ScreenId::kTopicsBrowse) {
                 err = ApplyTopicsBrowse(command.refresh_request.refresh_mode);
+            } else if (command.screen == ScreenId::kBooks) {
+                err = ApplyBooks(command.refresh_request.refresh_mode);
+            } else if (command.screen == ScreenId::kReader) {
+                err = ApplyReader(command.refresh_request.refresh_mode);
             } else if (command.screen == ScreenId::kTopicEntries) {
                 err = ApplyTopicEntries(command.refresh_request.refresh_mode);
             } else if (command.screen == ScreenId::kSummarize) {
@@ -1553,6 +1639,28 @@ esp_err_t SetTopicsBrowsePageState(const epaper_ui::TopicsBrowsePageState& state
 
     std::lock_guard<std::mutex> lock(s_state_mutex);
     s_topics_browse_page_state = state;
+    return ESP_OK;
+}
+
+esp_err_t SetBooksPageState(const epaper_ui::BooksPageState& state)
+{
+    if (!s_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    std::lock_guard<std::mutex> lock(s_state_mutex);
+    s_books_page_state = state;
+    return ESP_OK;
+}
+
+esp_err_t SetReaderPageState(const epaper_ui::ReaderPageState& state)
+{
+    if (!s_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    std::lock_guard<std::mutex> lock(s_state_mutex);
+    s_reader_page_state = state;
     return ESP_OK;
 }
 

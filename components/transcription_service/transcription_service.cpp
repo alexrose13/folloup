@@ -22,6 +22,7 @@ std::string s_last_status_message = {};
 std::string s_last_error_code = {};
 std::string s_last_error_message = {};
 std::string s_last_transcript = {};
+bool s_last_error_retryable = false;
 
 Snapshot BuildSnapshotLocked()
 {
@@ -34,6 +35,7 @@ Snapshot BuildSnapshotLocked()
     snapshot.last_error_code = s_last_error_code;
     snapshot.last_error_message = s_last_error_message;
     snapshot.last_transcript = s_last_transcript;
+    snapshot.last_error_retryable = s_last_error_retryable;
     return snapshot;
 }
 
@@ -50,10 +52,22 @@ void NotifyLocked()
     handler(event, context);
 }
 
+// A rejected request (bad key, unsupported audio) or an empty transcript would only fail the same
+// way again; everything to do with the connection, the card, or Gemini being busy may not.
+bool IsRetryable(const gemini_service::TranscriptionResult& result)
+{
+    if (result.success || result.error_code == "empty_audio" ||
+        result.error_code == "empty_transcript" || result.error_code == "not_configured") {
+        return false;
+    }
+    const int status = result.http_status;
+    return status < 400 || status == 408 || status == 429 || status >= 500;
+}
+
 // Runs the (blocking) Gemini audio transcription and publishes the result. The Gemini HTTP now
 // lives in gemini_service::Transcribe; this service owns the async lifecycle + snapshot/events.
 // Runs on gemini_service's shared worker task (see gemini_service::RunOnWorker).
-void RunTranscriptionJob(recording_service::RecordedClipPtr clip)
+void RunTranscriptionJob(recording_service::RecordedClipPtr clip, CompletionHandler on_complete)
 {
     if (!clip || clip->empty()) {
         std::lock_guard<std::mutex> lock(s_mutex);
@@ -62,17 +76,29 @@ void RunTranscriptionJob(recording_service::RecordedClipPtr clip)
         s_last_status_message = "Transcription failed";
         s_last_error_code = "empty_audio";
         s_last_error_message = "No recorded audio available";
+        s_last_error_retryable = false;
         s_last_transcript.clear();
         NotifyLocked();
+        if (on_complete) {
+            on_complete({.success = false, .error_message = s_last_error_message});
+        }
         return;
     }
 
     const gemini_service::TranscriptionResult result = gemini_service::Transcribe(*clip);
+    const bool retryable = IsRetryable(result);
+    if (on_complete) {
+        on_complete({.success = result.success,
+                     .transcript = result.transcript,
+                     .error_message = result.error_message,
+                     .retryable = retryable});
+    }
 
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         s_request_in_flight = false;
         s_last_http_status = result.http_status;
+        s_last_error_retryable = retryable;
         if (result.success) {
             s_last_status_message = "Transcript ready";
             s_last_error_code.clear();
@@ -133,7 +159,7 @@ Snapshot GetSnapshot()
     return BuildSnapshotLocked();
 }
 
-bool BeginTranscription(recording_service::RecordedClipPtr clip)
+bool BeginTranscription(recording_service::RecordedClipPtr clip, CompletionHandler on_complete)
 {
     if (Init() != ESP_OK) {
         return false;
@@ -145,10 +171,7 @@ bool BeginTranscription(recording_service::RecordedClipPtr clip)
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         if (s_request_in_flight) {
-            s_last_status_message = "Transcription already running";
-            s_last_error_code = "request_in_flight";
-            s_last_error_message = "A transcription request is already running";
-            NotifyLocked();
+            // Leave the snapshot alone: it describes the request that is running.
             return false;
         }
         if (!gemini_snapshot.runtime.ready || api_key.empty()) {
@@ -174,6 +197,7 @@ bool BeginTranscription(recording_service::RecordedClipPtr clip)
         }
 
         s_request_in_flight = true;
+        s_last_error_retryable = false;
         s_last_http_status = 0;
         s_last_status_message = "Transcribing recording";
         s_last_error_code.clear();
@@ -184,8 +208,8 @@ bool BeginTranscription(recording_service::RecordedClipPtr clip)
 
     ESP_LOGI(kTag, "Starting Gemini transcription: samples=%u",
              static_cast<unsigned>(clip->sample_count()));
-    gemini_service::RunOnWorker([clip = std::move(clip)]() mutable {
-        RunTranscriptionJob(std::move(clip));
+    gemini_service::RunOnWorker([clip = std::move(clip), on_complete = std::move(on_complete)]() mutable {
+        RunTranscriptionJob(std::move(clip), std::move(on_complete));
     });
     return true;
 }

@@ -35,6 +35,8 @@ struct SettingsPageState {
     int navigation_focus_index = -1;
     std::string_view title_text = "Settings";
     SettingsPageMenuState menu = {};
+    // Queues every audio-only recording for transcription; a one-shot action like Manual below.
+    ButtonState transcribe_all_button = {};
     // Replays the onboarding carousel -- a one-shot action, not a heading, so it sits below the
     // menu rather than being one of the headings above.
     ButtonState manual_button = {};
@@ -53,6 +55,9 @@ bool HitTestSettingsMenuItem(int portrait_width,
                              int x,
                              int y,
                              int* index);
+UiRect SettingsTranscribeAllButtonBounds(int portrait_width,
+                                         int portrait_height,
+                                         const SettingsPageState& state);
 UiRect SettingsManualButtonBounds(int portrait_width,
                                   int portrait_height,
                                   const SettingsPageState& state);

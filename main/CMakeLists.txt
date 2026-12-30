@@ -2,6 +2,7 @@ idf_component_register(SRCS "onboarding_page_runtime.cpp" "onboarding_page_inter
                             "app_shell.cpp"
                             "device_sleep_runtime.cpp"
                             "clip_playback_runtime.cpp"
+                            "clip_transcription_runtime.cpp"
                             "footer_runtime.cpp"
                             "input_focus_runtime.cpp"
                             "lock_screen_runtime.cpp"

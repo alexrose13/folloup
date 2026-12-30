@@ -171,8 +171,13 @@ BlockedReason EvaluateBlockedReason(const Context& context)
     if (!recording_service::IsInitialized()) {
         return BlockedReason::kRecorderUnavailable;
     }
+    // Only a transcription this session is tracking blocks a new take. A background retry doesn't:
+    // the queue can take minutes, and a take that finds the slot busy is queued behind it.
     if (transcription_service::GetSnapshot().request_in_flight) {
-        return BlockedReason::kTranscriptionInFlight;
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (s_snapshot.phase == Phase::kTranscribing) {
+            return BlockedReason::kTranscriptionInFlight;
+        }
     }
     return BlockedReason::kNone;
 }
@@ -408,19 +413,30 @@ const std::array<TagOption, 5>& TagOptions()
     return kTagOptions;
 }
 
-bool BeginArchivedTranscription(const std::string& recording_id)
+ArchivedTranscriptionStart BeginArchivedTranscription(const std::string& recording_id)
 {
     if (Init() != ESP_OK || recording_id.empty()) {
-        return false;
+        return ArchivedTranscriptionStart::kFailed;
+    }
+
+    const auto queue = [&recording_id]() {
+        return recording_archive_service::QueueTranscription(recording_id)
+                   ? ArchivedTranscriptionStart::kQueued
+                   : ArchivedTranscriptionStart::kFailed;
+    };
+
+    // A recording or another re-transcribe is already running, or this could only fail right now.
+    // Don't touch the phase: it may belong to the take that is being transcribed.
+    if (transcription_service::GetSnapshot().request_in_flight ||
+        (gemini_service::HasApiKey() &&
+         (!s_network_connected.load(std::memory_order_relaxed) ||
+          !gemini_service::GetSnapshot().runtime.ready))) {
+        return queue();
     }
 
     // Reuse the recording->transcription pipeline for an already-archived clip: load its WAV
     // back into memory, hand it to the same transcription service, and let the existing
     // HandleTranscriptionEvent path save the transcript and drive the toasts.
-    if (transcription_service::GetSnapshot().request_in_flight) {
-        return false;  // a recording or another re-transcribe is already running
-    }
-
     recording_service::RecordedClipPtr clip = recording_archive_service::LoadClip(recording_id);
     if (!clip || clip->empty()) {
         std::lock_guard<std::mutex> lock(s_mutex);
@@ -430,13 +446,14 @@ bool BeginArchivedTranscription(const std::string& recording_id)
         s_snapshot.last_error_code = "clip_load_failed";
         s_snapshot.last_error_message = "Failed to read WAV from SD";
         NotifyLocked();
-        return false;
+        return ArchivedTranscriptionStart::kFailed;
     }
 
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         s_snapshot.clip_saved = true;  // the recording already lives on SD
         s_snapshot.transcript_saved = false;
+        s_snapshot.last_topic_action = TopicActionState::kNone;
         s_snapshot.last_saved_recording_id.clear();  // not a new take
         s_pending_recording_id = recording_id;
     }
@@ -449,21 +466,24 @@ bool BeginArchivedTranscription(const std::string& recording_id)
         s_snapshot.last_error_code.clear();
         s_snapshot.last_error_message.clear();
         NotifyLocked();
-        return true;
+        return ArchivedTranscriptionStart::kStarted;
     }
 
-    // Couldn't start (e.g. Gemini not ready): surface the transcription error as a failure.
     const transcription_service::Snapshot ts = transcription_service::GetSnapshot();
+    if (ts.request_in_flight) {
+        return queue();  // something else took the slot in the meantime
+    }
+    // Couldn't start (e.g. no API key): surface the reason.
     std::lock_guard<std::mutex> lock(s_mutex);
     s_snapshot.phase = Phase::kFailed;
     s_snapshot.request_in_flight = false;
     s_snapshot.last_status_message =
-        ts.last_status_message.empty() ? "Transcription unavailable" : ts.last_status_message;
+        ts.last_error_message.empty() ? "Transcription unavailable" : ts.last_error_message;
     s_snapshot.last_error_code = ts.last_error_code;
     s_snapshot.last_error_message = ts.last_error_message;
     s_pending_recording_id.clear();
     NotifyLocked();
-    return false;
+    return ArchivedTranscriptionStart::kFailed;
 }
 
 bool HandlePowerPressDown(const Context& context)
@@ -753,6 +773,8 @@ bool SubmitTagSelection(int selected_index)
         ESP_LOGW(kTag,
                  "Transcription did not start after save: id=%s",
                  save_result.recording_id.empty() ? "<none>" : save_result.recording_id.c_str());
+        // Usually the slot is taken by a background retry. Queue it so it isn't left audio-only.
+        (void)recording_archive_service::QueueTranscription(save_result.recording_id);
     }
 
     recording_service::DiscardClip();
@@ -908,8 +930,9 @@ void HandleTranscriptionEvent(const transcription_service::Event& event)
             // A transcript came back from Gemini but saving it failed (e.g. SD write) --
             // persist that as the recording's failure reason. SD I/O, so done here, outside
             // any lock.
-            (void)recording_archive_service::SaveTranscriptionFailure(pending_recording_id,
-                                                                       save_result.error_message);
+            (void)recording_archive_service::SaveTranscriptionFailure(
+                pending_recording_id, save_result.error_message, true,
+                recording_archive_service::AttemptOrigin::kUser);
         }
         std::lock_guard<std::mutex> lock(s_mutex);
         s_snapshot.transcript_saved = save_result.transcript_saved;
@@ -932,34 +955,42 @@ void HandleTranscriptionEvent(const transcription_service::Event& event)
         return;
     }
 
-    bool transcription_failed = false;
     std::string failed_recording_id;
     std::string failure_message;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
-        if (s_snapshot.phase == Phase::kTranscribing && !event.snapshot.request_in_flight) {
-            s_snapshot.phase = s_snapshot.clip_saved ? Phase::kComplete : Phase::kFailed;
-            s_snapshot.last_status_message = s_snapshot.clip_saved
-                                                 ? kSavedWithoutTranscriptStatus
-                                                 : "Transcription failed";
-            s_snapshot.last_error_code = event.snapshot.last_error_code;
-            s_snapshot.last_error_message = event.snapshot.last_error_message;
-            transcription_failed = !s_pending_recording_id.empty();
-            failed_recording_id = s_pending_recording_id;
-            failure_message = event.snapshot.last_error_message.empty()
-                                  ? s_snapshot.last_status_message
-                                  : event.snapshot.last_error_message;
-            s_pending_recording_id.clear();
+        if (s_snapshot.phase != Phase::kTranscribing || event.snapshot.request_in_flight) {
+            NotifyLocked();
+            return;
         }
-        NotifyLocked();
+        failed_recording_id = s_pending_recording_id;
+        failure_message = event.snapshot.last_error_message.empty()
+                              ? "Transcription failed"
+                              : event.snapshot.last_error_message;
+        s_pending_recording_id.clear();
     }
-    if (transcription_failed) {
-        // The recording was already saved to SD (has_clip/clip_saved) with no transcript --
-        // persist why, so it's visible later instead of only in this transient toast. SD I/O,
-        // so done here, outside the lock.
-        (void)recording_archive_service::SaveTranscriptionFailure(failed_recording_id,
-                                                                   failure_message);
+
+    // The recording was already saved to SD with no transcript -- persist why, so it's visible
+    // later instead of only in a transient toast. SD I/O, so done here, outside the lock, and
+    // before the phase change so the toast can say whether it will be retried.
+    recording_archive_service::FailureResult failure = {};
+    if (!failed_recording_id.empty()) {
+        failure = recording_archive_service::SaveTranscriptionFailure(
+            failed_recording_id, failure_message, event.snapshot.last_error_retryable,
+            recording_archive_service::AttemptOrigin::kUser);
     }
+
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_snapshot.phase != Phase::kTranscribing) {
+        return;  // a new take has started since
+    }
+    s_snapshot.phase = s_snapshot.clip_saved ? Phase::kComplete : Phase::kFailed;
+    s_snapshot.last_status_message =
+        s_snapshot.clip_saved ? kSavedWithoutTranscriptStatus : "Transcription failed";
+    s_snapshot.last_error_code = event.snapshot.last_error_code;
+    s_snapshot.last_error_message = event.snapshot.last_error_message;
+    s_snapshot.will_retry_transcription = failure.still_pending;
+    NotifyLocked();
 }
 
 const char* PhaseName(Phase phase)

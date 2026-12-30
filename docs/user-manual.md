@@ -126,9 +126,16 @@ This is the core interaction:
    produce its name (see above), and Discard has nothing to transcribe.
 
 **If you're offline when you record**, the clip still saves to the SD
-card — it just gets marked as pending. The moment Folloup reconnects to
-WiFi, it automatically retries every pending recording. A small badge on
+card — it just gets marked as pending. Shortly after Folloup reconnects to
+WiFi, it transcribes every pending recording by itself. A small badge on
 the status bar shows how many are waiting.
+
+**If a transcription fails** for a reason that may pass (WiFi dropped, or
+Gemini was busy), you'll see "Transcription failed, will retry" and the
+recording joins the same queue. Folloup tries again after a minute, then at
+longer intervals, and stops after five failed attempts. You can record as
+usual while the queue is being worked through. To try again yourself, use
+**Transcribe** (see [below](#transcribing-audio-only-recordings)).
 
 ## The Home screen
 
@@ -177,6 +184,7 @@ screen:
 | Action | Notes | Todos | Follow-up |
 |---|:---:|:---:|:---:|
 | Play recording *(only if audio still exists)* | ✓ | ✓ | ✓ |
+| Transcribe *(only if there is audio but no transcript)* | ✓ | ✓ | ✓ |
 | View details | ✓ | ✓ | ✓ |
 | Follow up / Remove follow-up | ✓ | ✓ | — |
 | Turn to task | ✓ | — | — |
@@ -195,6 +203,19 @@ A couple of notes on these:
 - **Delete removes the recording for good** — there's no separate
   "archive vs. delete" distinction here; that's a different feature (see
   next).
+
+### Transcribing audio-only recordings
+
+An "Audio only" item can be sent for transcription again at any time, as
+long as its audio is still on the SD card:
+
+- **One item** — select it and choose **Transcribe**, or open **View
+  details** and press **Transcribe** there. View details also shows why the
+  last attempt failed.
+- **All of them** — go to Settings and select **Transcribe all audio-only**.
+
+If you're offline, or another transcription is running, the recordings are
+queued and transcribed when possible.
 
 ### Archiving completed Todos
 
@@ -261,7 +282,7 @@ it up instead of a summary.
 ## Settings
 
 Settings is a hub, like a phone's settings app: six headings, plus
-one action below them:
+two actions below them:
 
 - **Network** — WiFi and Access Point.
 - **Time** — timezone and clock.
@@ -269,9 +290,13 @@ one action below them:
 - **Storage** — SD card status and management.
 - **Todos** — todo archiving.
 - **Topics** — create, rename, and delete topics.
-- **Manual** — replays the first-time onboarding carousel. This one isn't
-  a heading — it's a direct action, since there's nothing to configure on
-  it.
+- **Transcribe all audio-only** — sends every recording that has audio but
+  no transcript to be transcribed (see [Transcribing audio-only
+  recordings](#transcribing-audio-only-recordings)).
+- **Manual** — replays the first-time onboarding carousel.
+
+The last two aren't headings — they're direct actions, since there's nothing
+to configure on them.
 
 Select a heading to open its page (Display opens a short menu instead).
 Every one of those pages has its own

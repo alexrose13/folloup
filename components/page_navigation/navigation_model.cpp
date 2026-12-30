@@ -69,9 +69,9 @@ NavigationModel BuildSettingsPageNavigationModel()
     NavigationModel model = {};
     model.scope = NavigationScope::kSettings;
 
-    // Settings is a hub: headings that each open a sub-page or picker, plus Manual (replay
-    // onboarding) as a direct action rather than a heading -- it's a one-shot action, not
-    // something to configure.
+    // Settings is a hub: headings that each open a sub-page or picker, plus two direct
+    // actions rather than headings (nothing to configure): transcribe every audio-only
+    // recording, and Manual (replay onboarding).
     AddItem(model, NavigationItemSection::kSettingsPageMenu,
             NavigationItemRole::kSettingsMenuNetwork, 0);
     AddItem(model, NavigationItemSection::kSettingsPageMenu,
@@ -84,10 +84,12 @@ NavigationModel BuildSettingsPageNavigationModel()
             NavigationItemRole::kSettingsMenuTodos, 4);
     AddItem(model, NavigationItemSection::kSettingsPageMenu,
             NavigationItemRole::kSettingsMenuTopics, 5);
+    AddItem(model, NavigationItemSection::kSettingsPageMenu,
+            NavigationItemRole::kSettingsTranscribeAllButton, 6);
     AddItem(model,
             NavigationItemSection::kSettingsPageMenu,
             NavigationItemRole::kSettingsManualOnboardingButton,
-            6);
+            7);
     AddFooterItems(model, /*is_home_screen=*/false);
     return model;
 }

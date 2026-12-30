@@ -25,6 +25,8 @@ ActivateResult HandlePrimaryActivate(const SettingsPageCoordinator& coordinator)
         result.intent = ActivateIntent::kShowTodos;
     } else if (coordinator.IsRoleFocused(NavigationItemRole::kSettingsMenuTopics)) {
         result.intent = ActivateIntent::kShowTopics;
+    } else if (coordinator.IsRoleFocused(NavigationItemRole::kSettingsTranscribeAllButton)) {
+        result.intent = ActivateIntent::kTranscribeAll;
     } else if (coordinator.IsRoleFocused(NavigationItemRole::kSettingsManualOnboardingButton)) {
         result.intent = ActivateIntent::kShowOnboarding;
     } else if (coordinator.IsRoleFocused(NavigationItemRole::kFooterHome)) {
@@ -72,6 +74,11 @@ void ApplyPrimaryActivateResult(const ActivateResult& result, const ActivateCall
         case ActivateIntent::kShowTopics:
             if (callbacks.show_topics) {
                 callbacks.show_topics();
+            }
+            break;
+        case ActivateIntent::kTranscribeAll:
+            if (callbacks.transcribe_all) {
+                callbacks.transcribe_all();
             }
             break;
         case ActivateIntent::kShowOnboarding:

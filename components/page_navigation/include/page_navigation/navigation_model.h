@@ -60,6 +60,7 @@ enum class NavigationItemRole : uint8_t {
     kSettingsMenuStorage,
     kSettingsMenuTodos,
     kSettingsMenuTopics,
+    kSettingsTranscribeAllButton,
     kSettingsManualOnboardingButton,
     kWifiPageWifiToggle,
     kWifiPageEnableApToggle,

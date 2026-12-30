@@ -31,7 +31,7 @@ inline constexpr UBaseType_t kPriorityWifiCallbacks = 3;
 inline constexpr UBaseType_t kPriorityStorage = 2;
 inline constexpr UBaseType_t kPriorityTimezoneSync = 2;
 inline constexpr UBaseType_t kPriorityGemini = 2;
-// One-shot batch task for retrying offline-queued transcriptions. Must NOT run on
+// One-shot batch task for transcribing queued recordings. Must NOT run on
 // gemini_service's own shared worker task: it blocks waiting on a transcription result that
 // is itself queued onto that same worker, which would never get a turn to run.
 inline constexpr UBaseType_t kPriorityTranscriptionRetry = 2;

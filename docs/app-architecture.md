@@ -840,7 +840,7 @@ On single-core builds, the shared task config maps the app core back to CPU0.
 | `wifi_callbacks` | `wifi_service` | 3 | CPU0 | App-facing Wi-Fi event delivery outside ESP event callbacks. |
 | `storage_service` | `storage_service` | 2 | CPU1 | Long-running SD operations such as format. |
 | `timezone_sync` | `timezone_service` | 2 | CPU0 | SNTP sync, system-time update, and RTC writeback. |
-| `transcribe_retry` | `transcription_retry_service` | 2 | CPU1 | One-shot batch retry of offline-queued transcriptions. Runs on its own task rather than `gemini_service`'s shared worker: it blocks waiting on a transcription result that is itself queued onto that same worker, which would otherwise never get a turn to run. |
+| `transcribe_retry` | `transcription_retry_service` | 2 | CPU1 | One-shot batch that transcribes queued recordings (offline, temporarily failed, or queued by the user), re-armed by a backoff timer while any are pending. Runs on its own task rather than `gemini_service`'s shared worker: it blocks waiting on a transcription result that is itself queued onto that same worker, which would otherwise never get a turn to run. |
 
 The mapping intentionally keeps long-running SD work below input and audio
 capture. Future tasks should be added to `task_config` first, with a short

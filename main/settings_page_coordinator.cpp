@@ -52,6 +52,10 @@ epaper_ui::SettingsPageState SettingsPageCoordinator::BuildState() const
         }
     }
 
+    state.transcribe_all_button = {
+        .label_text = "Transcribe all audio-only",
+        .selected = IsRoleFocused(NavigationItemRole::kSettingsTranscribeAllButton),
+    };
     state.manual_button = {
         .label_text = "Manual",
         .selected = IsRoleFocused(NavigationItemRole::kSettingsManualOnboardingButton),

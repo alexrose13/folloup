@@ -942,6 +942,8 @@ epaper_ui::SelectModalState BuildRecordingTagSelectModalState()
     epaper_ui::SelectModalState state = {};
     state.visible = true;
     state.title_text = "Save recording as";
+    // Closing this menu without a choice would strand the take, so back is ignored here.
+    state.back_dismisses = false;
     state.selected_index = 0;
     for (const auto& option : recording_session_service::TagOptions()) {
         state.items.push_back({
@@ -1435,6 +1437,19 @@ void HandleWifiEvent(const wifi_service::Event& event, void*)
     (void)SyncWifiPageState(true);
 }
 
+// The select modal was closed without a choice. Each owner treats an invalid index as a
+// dismissal; the rest have an explicit clear.
+void ClearPendingSelectModals()
+{
+    (void)notes_page_runtime::HandleItemActionSelection(-1);
+    (void)todos_page_runtime::HandleItemActionSelection(-1);
+    (void)follow_up_page_runtime::HandleItemActionSelection(-1);
+    (void)settings_topics_page_runtime::HandleItemActionSelection(-1);
+    time_page_runtime::ClearPendingSelectModal();
+    settings_todos_page_runtime::ClearPendingSelectModal();
+    details_page_runtime::ClearPendingSelectModal();
+}
+
 void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
 {
     ESP_LOGI(kTag, "Button intent: button=%s event=%s pressed_ms=%lu",
@@ -1463,6 +1478,9 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
                 overlay_result.select_modal_selected_index);
         }
         ShowDetailsScreenIfRequested();
+    }
+    if (overlay_result.select_modal_cancelled) {
+        ClearPendingSelectModals();
     }
     if (overlay_result.request_delete_topic) {
         (void)settings_topics_page_runtime::DeleteConfirmedTopic();
@@ -1520,8 +1538,8 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
 
     // The ACTION press/hold gesture (arm on press-down, start on long-press,
     // stop/cancel on release) is a global recording control, so it must be
-    // evaluated before per-screen page input. Taps (single/double click) fall
-    // through the switch's default below and are routed to the page handlers.
+    // evaluated before per-screen page input. A tap (single click) falls through
+    // the switch's default below to page input, where it means "back".
     if (event.button == button_service::ButtonId::kAction) {
         const recording_session_service::Context recording_context =
             BuildRecordingSessionContext();
@@ -1567,7 +1585,7 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
     switch (event.event) {
         case button_service::ButtonEvent::kSingleClick:
             // Intentionally inert. UP/DOWN navigation is driven on press-down/
-            // repeat via input_focus_runtime, and POWER_OK activation via page
+            // repeat via input_focus_runtime, and Select/back via page
             // input above. In particular, UP/DOWN must not drive anything while
             // the lock screen is active -- this previously buzzed and forced a
             // lock-screen refresh, making the keys feel live behind the lock.

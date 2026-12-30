@@ -29,6 +29,9 @@ struct SelectModalState {
     // open, instead of the normal single-select submit-and-close. Existing single-select callers
     // leave this false and see no behavior change.
     bool multi_select = false;
+    // When false, the back button is ignored and only choosing an item closes the modal. Used
+    // where closing without a choice would lose something (the recording tag menu).
+    bool back_dismisses = true;
 };
 
 UiRect SelectModalPanelBounds(int portrait_width,

@@ -518,10 +518,21 @@ Current app-level button interactions are:
 - `UP` / `DOWN` move roving focus (or scroll an entered control) one step per
   press, with wraparound, on the active screen. Navigation is driven on
   press-down; a plain `UP` / `DOWN` single click (the release event) is inert.
-- `BOOT` and the rocker's middle key (`FN`) both single-click to activate /
-  submit the focused item on the active screen (footer target, page control, or
-  modal action). `button_service::IsPrimaryButton` is what makes the two
-  equivalent.
+- The rocker's middle key (`FN`) single-clicks to activate / submit the focused
+  item on the active screen (footer target, page control, or modal action). It
+  is the only `button_service::IsPrimaryButton`.
+- `BOOT` single-clicks to go back exactly one level
+  (`button_service::IsBackButton`). With an overlay open,
+  `overlay_runtime::HandleBackLocked` leaves the sticky-note scroll or closes the
+  overlay with its cancel outcome, never its confirming one. Progress cards, the
+  active-OTG card, and any select modal with `back_dismisses = false` (the
+  recording tag menu, where closing would strand the take) ignore it. Otherwise
+  `page_input_runtime`'s `GoBackFromScreen` leaves an entered control if there is
+  one, or opens the parent page. There is no page history: `Details` remembers
+  its source page and every other page has a fixed parent. It is inert on Home
+  and the lock screen. A select modal closed this way reports
+  `select_modal_cancelled`, and `app_shell` clears every owner's pending state so
+  the next submission is not routed to a stale owner.
 - Pressing and **holding** `DOWN` (a long-press) is the app-wide "exit an entered
   control" gesture, handled per screen: it backs out of a control the user has
   stepped into -- e.g. an entered scroll container / timeline item list on the
@@ -1058,7 +1069,8 @@ Current app-shell usage on top of those low-level events is:
 
 - `UP` / `DOWN` press down: move roving focus (wraparound), one step per press.
   A plain `UP` / `DOWN` single click (the release) is inert.
-- `BOOT` or rocker-middle `FN` single click: activate / submit the focused item
+- rocker-middle `FN` single click: activate / submit the focused item
+- `BOOT` single click: go back one level (inert on Home and the lock screen)
 - hold `DOWN` (long-press): app-wide "exit an entered control" gesture, handled
   per screen (no-op at the app level; replaced the former `DOWN` double-click)
 - short `PWR` press: toggle the lock screen (an AXP2101 interrupt, not a GPIO button)

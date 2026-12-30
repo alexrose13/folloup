@@ -8,7 +8,7 @@
 namespace button_service {
 
 enum class ButtonId {
-    kAction,    // BOOT / GPIO0: recording control, and the light-sleep wake button.
+    kAction,    // BOOT / GPIO0 ("Record"): tap = back, hold = record; light-sleep wake button.
     kFunction,  // FN / GPIO5: activate, double-click, long-press.
     kUp,
     kDown,
@@ -24,12 +24,17 @@ enum class ButtonEvent {
     kLongPressUp,
 };
 
-// Either of the two non-navigation keys confirms/selects, matching the reference
-// firmware where the BOOT and FN buttons both drive primary activation. Recording
-// stays exclusive to kAction and the lock screen exclusive to kFunction.
+// The rocker's middle key is the only control that confirms/selects.
 inline bool IsPrimaryButton(ButtonId button)
 {
-    return button == ButtonId::kAction || button == ButtonId::kFunction;
+    return button == ButtonId::kFunction;
+}
+
+// A single click of the Record button goes back one level. Its press-and-hold is the
+// recording gesture, which produces no click event, so the two never overlap.
+inline bool IsBackButton(ButtonId button)
+{
+    return button == ButtonId::kAction;
 }
 
 struct ButtonEventInfo {

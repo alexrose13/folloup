@@ -56,6 +56,8 @@ void ShowEditTopicsModal();
 // Routed from app_shell's select-modal-submit dispatch chain. Returns false (not consumed)
 // unless this page's own "Edit topics" modal was the one open.
 bool HandleTopicsSelectionSubmit(const std::vector<bool>& checked_items);
+// Forget an open "Edit topics" modal that was closed without saving; topics stay unchanged.
+void ClearPendingSelectModal();
 
 }  // namespace details_page_runtime
 

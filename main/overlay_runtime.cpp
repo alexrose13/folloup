@@ -592,6 +592,56 @@ esp_err_t DismissCardModal()
     return SyncOverlayState(true, refresh_policy);
 }
 
+// Whether the back button may close a card modal. It is always the "Cancel"/"OK" outcome, never
+// the confirming one. The transient progress cards and the active-OTG card stay up: nothing is
+// safe to do mid-transition, and the SD card still belongs to the host until OTG is disabled.
+bool CardModalBackDismisses(CardModalPurpose purpose)
+{
+    switch (purpose) {
+        case CardModalPurpose::kStorageUsbEntering:
+        case CardModalPurpose::kStorageUsbActive:
+        case CardModalPurpose::kStorageFormatting:
+            return false;
+        default:
+            return true;
+    }
+}
+
+// Backs out one level of the topmost overlay. Returns false when that overlay ignores back.
+bool HandleBackLocked(app_interaction::InputResult* result)
+{
+    if (s_sticky_note_state.visible) {
+        if (s_sticky_note_state.scroll_active) {
+            s_sticky_note_state.scroll_active = false;
+            SyncStickyFocusLocked();
+            return true;
+        }
+        ClearStickyNoteLocked();
+    } else if (s_card_modal_state.visible) {
+        if (!CardModalBackDismisses(s_card_modal_purpose)) {
+            return false;
+        }
+        s_card_modal_state = {};
+        s_card_modal_purpose = CardModalPurpose::kNone;
+        s_card_modal_focus.Configure(0);
+    } else if (s_select_modal_state.visible) {
+        if (!s_select_modal_state.back_dismisses) {
+            return false;
+        }
+        s_select_modal_state = {};
+        s_select_modal_focus.Configure(0);
+        result->select_modal_cancelled = true;
+    } else if (s_keyboard_state.visible) {
+        s_keyboard_state = {};
+        s_keyboard_event_handler = nullptr;
+        s_keyboard_event_context = nullptr;
+    } else {
+        return false;
+    }
+    AdvanceOverlayInteractionGenerationLocked();
+    return true;
+}
+
 }  // namespace
 
 esp_err_t ShowShutdownModal()
@@ -941,6 +991,26 @@ app_interaction::InputResult HandleButtonEvent(const button_service::ButtonEvent
         }
 
         const OverlayRefreshSnapshot before = CaptureOverlayRefreshSnapshotLocked();
+        if (button_service::IsBackButton(event.button)) {
+            result.consumed = true;
+            if (event.event != button_service::ButtonEvent::kSingleClick) {
+                return result;
+            }
+            if (s_keyboard_state.visible && !s_select_modal_state.visible &&
+                !s_card_modal_state.visible && !s_sticky_note_state.visible) {
+                keyboard_handler = s_keyboard_event_handler;
+                keyboard_context = s_keyboard_event_context;
+                keyboard_callback_state = s_keyboard_state;
+                keyboard_callback_intent = epaper_ui::KeyboardIntent::kDismiss;
+            }
+            if (HandleBackLocked(&result)) {
+                play_click = true;
+                request_refresh = true;
+                refresh_policy =
+                    DetermineOverlayRefreshPolicy(before, CaptureOverlayRefreshSnapshotLocked());
+            }
+            goto done_locked;
+        }
         if (s_sticky_note_state.visible) {
             result.consumed = true;
             const int focus_index = s_sticky_note_focus.index();
@@ -1133,7 +1203,7 @@ done_locked:
     result.feedback_cue = app_interaction::FeedbackCue::kClick;
     if (result.consumed &&
         (request_refresh || result.request_format_sd_card || result.request_exit_usb_mode) &&
-        !dismiss_modal && !dismiss_select_modal &&
+        !dismiss_modal && !dismiss_select_modal && !button_service::IsBackButton(event.button) &&
         !result.select_modal_submitted) {
         ESP_LOGI(kTag, "Card modal button action=%s",
                  result.request_format_sd_card ? "confirm" : "dismiss");

@@ -26,6 +26,9 @@ struct InputResult {
     bool request_delete_topic = false;
     bool select_modal_submitted = false;
     int select_modal_selected_index = -1;
+    // The select modal was closed with the back button, without a choice. Owners must drop
+    // their pending-modal state so the next modal's submission isn't routed to them.
+    bool select_modal_cancelled = false;
     // Populated only when the submitted modal was multi_select -- the final checked state of
     // each item, indexed the same as SelectModalState::items. Empty for a normal single-select
     // submission.

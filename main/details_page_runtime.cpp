@@ -440,4 +440,12 @@ bool HandleTopicsSelectionSubmit(const std::vector<bool>& checked_items)
     return true;
 }
 
+void ClearPendingSelectModal()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    s_edit_topics_pending = false;
+    s_edit_topics_recording_id.clear();
+    s_edit_topics_ids.clear();
+}
+
 }  // namespace details_page_runtime

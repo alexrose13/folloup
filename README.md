@@ -92,7 +92,7 @@ Followup is driven entirely by three physical controls: a rocker, the Record but
 | Rocker, tilt up / down | Move the selection; hold a tilt to keep moving |
 | Rocker, hold down-tilt | Back out of a list, scroll view, or switch you're currently inside |
 | Rocker, press in ("Select") | Select / confirm |
-| Record button, tap | Select / confirm — same as Select |
+| Record button, tap | Go back one level: close a popup, leave a list, or return to the previous page |
 | Record button, press and hold | Record — starts on the hold, stops when you let go |
 | PWR, tap | Lock the screen, or unlock it |
 | PWR, hold ~1s | Open the shutdown confirmation |

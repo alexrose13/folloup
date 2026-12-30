@@ -19,6 +19,7 @@ OnboardingPageCoordinator s_coordinator = {};
 int32_t s_interaction_generation = 1;
 std::atomic<bool> s_pending_dismiss{false};
 std::atomic<bool> s_pending_manual_launch{false};
+std::atomic<bool> s_manual_launch{false};
 
 void AdvanceInteractionGenerationLocked()
 {
@@ -75,7 +76,11 @@ void RequestDismiss()
 
 bool ConsumePendingDismiss()
 {
-    return s_pending_dismiss.exchange(false, std::memory_order_relaxed);
+    const bool pending = s_pending_dismiss.exchange(false, std::memory_order_relaxed);
+    if (pending) {
+        s_manual_launch.store(false, std::memory_order_relaxed);
+    }
+    return pending;
 }
 
 void RequestManualLaunch()
@@ -85,7 +90,16 @@ void RequestManualLaunch()
 
 bool ConsumePendingManualLaunch()
 {
-    return s_pending_manual_launch.exchange(false, std::memory_order_relaxed);
+    const bool pending = s_pending_manual_launch.exchange(false, std::memory_order_relaxed);
+    if (pending) {
+        s_manual_launch.store(true, std::memory_order_relaxed);
+    }
+    return pending;
+}
+
+bool IsManualLaunch()
+{
+    return s_manual_launch.load(std::memory_order_relaxed);
 }
 
 }  // namespace onboarding_page_runtime

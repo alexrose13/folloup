@@ -1720,7 +1720,7 @@ ButtonResult HandleOnboardingButtonEvent(const button_service::ButtonEventInfo& 
     ButtonResult result = {};
 
     // Consistent with every other page: UP/DOWN rove (handled upstream in input_focus_runtime),
-    // POWER_OK activates the focused control (Prev/Next change the slide, Close dismisses).
+    // Select activates the focused control (Prev/Next change the slide, Close dismisses).
     if (!button_service::IsPrimaryButton(event.button)) {
         return result;
     }
@@ -1989,6 +1989,88 @@ ButtonResult HandleDashboardButtonEvent(const button_service::ButtonEventInfo& e
     }
 }
 
+// --- Back button -----------------------------------------------------------
+
+ButtonResult BackToPage(footer_runtime::FooterFocusItem page)
+{
+    // Page changes go through app_shell's footer activation, which plays the click itself.
+    ButtonResult result = {};
+    result.handled = true;
+    result.interaction_result = MakeConsumedResult(false);
+    result.footer_item = page;
+    return result;
+}
+
+ButtonResult BackHandledInPlace(bool play_click = true)
+{
+    ButtonResult result = {};
+    result.handled = true;
+    result.interaction_result = MakeConsumedResult(play_click);
+    return result;
+}
+
+// Goes up exactly one level: leave an entered control (list, scroll area, switch) if there is
+// one, otherwise open the parent page. Home and the lock screen are the top, so back is inert.
+ButtonResult GoBackFromScreen(display_service::ScreenId screen)
+{
+    using footer_runtime::FooterFocusItem;
+
+    switch (screen) {
+        case display_service::ScreenId::kSettings:
+        case display_service::ScreenId::kTopicsBrowse:
+            return BackToPage(FooterFocusItem::kHome);
+        case display_service::ScreenId::kSettingsStorage:
+        case display_service::ScreenId::kSettingsTodos:
+        case display_service::ScreenId::kSettingsTopics:
+        case display_service::ScreenId::kTime:
+            return BackToPage(FooterFocusItem::kSettings);
+        case display_service::ScreenId::kWifi: {
+            const ButtonResult exited =
+                ApplyWifiSecondaryActivateResult(wifi_page_runtime::SecondaryActivateFocusedItem());
+            return exited.handled ? exited : BackToPage(FooterFocusItem::kSettings);
+        }
+        case display_service::ScreenId::kSummarize:
+            return summarize_page_runtime::ExitActiveControl() ? BackHandledInPlace()
+                                                               : BackToPage(FooterFocusItem::kHome);
+        case display_service::ScreenId::kNotes:
+            return notes_page_runtime::ExitActiveControl() ? BackHandledInPlace()
+                                                           : BackToPage(FooterFocusItem::kHome);
+        case display_service::ScreenId::kTodos:
+            return todos_page_runtime::ExitActiveControl() ? BackHandledInPlace()
+                                                           : BackToPage(FooterFocusItem::kHome);
+        case display_service::ScreenId::kFollowUp:
+            return follow_up_page_runtime::ExitActiveControl() ? BackHandledInPlace()
+                                                               : BackToPage(FooterFocusItem::kHome);
+        case display_service::ScreenId::kTopicEntries:
+            if (!topic_entries_page_runtime::ExitActiveControl()) {
+                topic_entries_page_runtime::RequestBack();
+            }
+            return BackHandledInPlace();
+        case display_service::ScreenId::kDetails:
+            if (!details_page_runtime::ExitActiveControl()) {
+                details_page_runtime::RequestBack();
+            }
+            return BackHandledInPlace();
+        case display_service::ScreenId::kOnboarding: {
+            // Previous slide. On the first slide only a replay from Settings has somewhere to go.
+            const FocusMoveResult moved =
+                ApplyOnboardingMoveResult(onboarding_page_runtime::MoveFocus(-1));
+            if (moved.handled) {
+                return BackHandledInPlace();
+            }
+            if (onboarding_page_runtime::IsManualLaunch()) {
+                onboarding_page_runtime::RequestDismiss();
+                return BackHandledInPlace();
+            }
+            return BackHandledInPlace(false);
+        }
+        case display_service::ScreenId::kHome:
+        case display_service::ScreenId::kLockScreen:
+        default:
+            return {};
+    }
+}
+
 }  // namespace
 
 footer_runtime::ProjectionState BuildFooterProjectionForScreen(display_service::ScreenId screen)
@@ -2164,12 +2246,17 @@ ButtonResult HandleButtonEventForScreen(display_service::ScreenId screen,
 ButtonResult HandleButtonEventForCurrentScreen(const button_service::ButtonEventInfo& event)
 {
     const display_service::ScreenId screen = display_service::GetCurrentScreen();
+    if (button_service::IsBackButton(event.button)) {
+        return event.event == button_service::ButtonEvent::kSingleClick ? GoBackFromScreen(screen)
+                                                                        : ButtonResult{};
+    }
+
     ButtonResult result = HandleButtonEventForScreen(screen, event);
 
     // The Sticky footer button is uniform across pages (always opens the sticky overlay), so rather
     // than thread a per-page intent through every page's activation, handle it centrally: the shared
     // per-page footer handler only maps Home/Settings/Wifi/Time, so a focused Sticky button falls
-    // through here on a POWER_OK single click.
+    // through here on a Select single click.
     if (!result.handled && button_service::IsPrimaryButton(event.button) &&
         event.event == button_service::ButtonEvent::kSingleClick &&
         BuildFooterProjectionForScreen(screen).focused_item ==

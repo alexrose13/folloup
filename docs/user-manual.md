@@ -31,20 +31,29 @@ is driven by these.
 
 | Control | Quick action | Press and hold |
 |---|---|---|
-| **Record button** | Select / confirm — same as pressing the rocker | **Record** a thought (see below) |
-| **Rocker** (tilt up / tilt down / press in) | Tilt up or down to move the selection; press the rocker straight in (**Select**) to select/confirm | Hold a tilt to keep moving in that direction; **holding the down-tilt is also the universal "back out" gesture** — it exits whatever you're currently inside (an open list, a scroll view, a switch) |
+| **Record button** | Tap: **go back** one level | **Record** a thought (see below) |
+| **Rocker** (tilt up / tilt down / press in) | Tilt up or down to move the selection; press the rocker straight in (**Select**) to select/confirm | Hold a tilt to keep moving in that direction; holding the down-tilt also exits whatever you're currently inside (an open list, a scroll view, a switch) |
 | **PWR** | Short press: **lock / unlock** the screen | Hold ~1 second: open a **shut down?** confirmation |
 
 A few things worth knowing up front:
 
 - **The rocker is one control, not three buttons.** Tilting it up or down
   moves your selection; pressing it straight in — referred to as
-  **Select** in this manual — selects/confirms, the same as a quick press
-  of the Record button.
-- **The Record button does double duty.** A quick tap selects/confirms,
-  just like Select. Press and *hold* it, and it starts recording instead.
-  You don't need to reach for a different control to navigate menus versus
-  to record.
+  **Select** in this manual — selects/confirms. It's the only control that
+  does.
+- **The Record button does double duty.** A quick tap goes back. Press and
+  *hold* it, and it starts recording instead.
+- **Back goes up one level at a time.** It first closes whatever is on top
+  (a menu, the keyboard, a sticky note), then leaves an open list, scroll
+  area, or switch, then returns to the page above: a Settings page goes to
+  Settings, a topic's entries go to the topic list, a recording's details
+  go to the page you opened them from, and everything else goes to Home.
+  Closing something with Back never confirms it: a "Shut down?" or
+  "Format?" question is cancelled, and unsaved choices or typing are
+  dropped.
+- **Back does nothing** on the Home screen, on the lock screen, while the
+  SD card is being formatted or shared over USB, and in the "Save recording
+  as" menu, so a stray tap can't cost you a recording.
 - **Holding PWR for a full 6 seconds forces the power off**, no matter what
   the screen is doing. This is a hardware failsafe, not something you
   should need in normal use.
@@ -55,8 +64,9 @@ A few things worth knowing up front:
 ## First-time setup
 
 On first boot, Folloup walks you through a short introduction carousel.
-Use the **rocker** to move through it (tilt to move, press in or tap the
-**Record button** to confirm), and close it on the final slide. You can
+Use the **rocker** to move through it (tilt to move, press in to confirm),
+tap the **Record button** to go back a slide, and close it on the final
+slide. You can
 replay this carousel any time from **Settings → Manual**.
 
 To actually get set up, Folloup opens its own WiFi hotspot named
@@ -134,17 +144,18 @@ Below that is the main menu, in this order:
 - **Notes** (badge shows how many) — your Note and Idea recordings.
 - **Todos** (badge shows how many) — your Task recordings.
 
-Move between them by tilting the rocker, open one with the Record button
-or Select (pressing the rocker in).
+Move between them by tilting the rocker, and open one with Select (pressing
+the rocker in). From any of them, tap the Record button to come back.
 
 ## Notes, Todos, and Follow-up
 
 These three screens share the same layout: recordings are grouped by the
 day they were made. Select a day to open it, and you'll see the individual
 recordings inside — each showing a snippet of its transcript (or "Audio
-only" if it hasn't been transcribed yet), its time, and its length. Hold
-the rocker's down-tilt to back out of an opened day and return to the
-list of days.
+only" if it hasn't been transcribed yet), its time, and its length. Tap
+the Record button to go back from an opened day to the list of days, and
+tap it again to return to Home. Holding the rocker's down-tilt also closes
+an opened day.
 
 What shows up where:
 
@@ -255,7 +266,8 @@ opening its own page, plus one action below them:
   it.
 
 Select a heading to open its page. Every one of those pages has its own
-**Back** button at the bottom that returns you to this Settings hub. The
+**Back** button at the bottom that returns you to this Settings hub, and
+tapping the Record button does the same. The
 footer's **Home** icon, on any of them, is different — it jumps straight
 back to the Home screen, skipping the hub.
 

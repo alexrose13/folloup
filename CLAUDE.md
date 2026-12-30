@@ -169,8 +169,10 @@ Full detail: "Dependency Direction" in `docs/app-architecture.md`.
   dither pattern produces visible banding on a partial refresh.
 - Input precedence: overlay focus first, then footer, then page targets.
   `UP`/`DOWN` press-down move roving focus; long-press `DOWN` is the app-wide
-  "exit entered control" gesture; `ACTION`/BOOT or the rocker-middle `FN`
-  single-click activates/submits; press-and-hold `ACTION` arms/starts/stops a
+  "exit entered control" gesture; the rocker-middle `FN` single-click
+  activates/submits; `ACTION`/BOOT single-click goes back one level
+  (`GoBackFromScreen` in `page_input_runtime.cpp`, `HandleBackLocked` in
+  `overlay_runtime.cpp`); press-and-hold `ACTION` arms/starts/stops a
   recording. `PWR` is not a GPIO button — it's wired to the AXP2101 and
   surfaces as PMIC interrupts (short press, long press, and a hardware-forced
   6s rail cut).

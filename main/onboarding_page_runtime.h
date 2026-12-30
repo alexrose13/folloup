@@ -29,6 +29,8 @@ bool ConsumePendingDismiss();
 // and returns to Settings when it is dismissed.
 void RequestManualLaunch();
 bool ConsumePendingManualLaunch();
+// True while the carousel on screen was opened from Settings, so there is a page to go back to.
+bool IsManualLaunch();
 
 }  // namespace onboarding_page_runtime
 

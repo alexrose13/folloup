@@ -29,7 +29,7 @@ SoundCue CueForEvent(FeedbackEvent event)
         case FeedbackEvent::kButtonClick:
         case FeedbackEvent::kButtonDoubleClick:
         case FeedbackEvent::kButtonLongPress:
-            return SoundCue::kButtonActivate;
+            return SoundCue::kNavigationMove;
         case FeedbackEvent::kShutdown:
             return SoundCue::kModalNotification;
         case FeedbackEvent::kError:

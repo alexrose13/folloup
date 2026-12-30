@@ -9,7 +9,6 @@ idf_component_register(
     REQUIRES audio_hal
     PRIV_REQUIRES esp_audio_codec esp_timer
     EMBED_FILES
-        "sounds/select.mp3"
         "sounds/tap.mp3"
         "sounds/charge.mp3"
         "sounds/complete.mp3"

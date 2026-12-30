@@ -8,7 +8,6 @@ namespace {
     extern const uint8_t name##_start[] asm("_binary_" #name "_start");         \
     extern const uint8_t name##_end[] asm("_binary_" #name "_end")
 
-SND_DECLARE(select_mp3);
 SND_DECLARE(tap_mp3);
 SND_DECLARE(charge_mp3);
 SND_DECLARE(complete_mp3);
@@ -93,7 +92,6 @@ int64_t CueDebounceWindowUs(SoundCue cue) {
 EmbeddedMp3 CueMp3(SoundCue cue) {
     switch (cue) {
     case SoundCue::kNavigationMove:
-        return SND_SPAN(select_mp3);
     case SoundCue::kButtonActivate:
         return SND_SPAN(tap_mp3);
     case SoundCue::kCharging:
@@ -124,6 +122,12 @@ EmbeddedMp3 CueMp3(SoundCue cue) {
         return SND_SPAN(volume_mp3);
     }
     return SND_SPAN(tap_mp3);
+}
+
+int CueGainPercent(SoundCue cue) {
+    // Heard on every step and press, so it sits well below the cues that announce something.
+    // 12% is about -18 dB.
+    return cue == SoundCue::kNavigationMove ? 12 : 100;
 }
 
 size_t CueIndex(SoundCue cue) {

@@ -37,6 +37,8 @@ struct EmbeddedMp3 {
 const char* CueName(SoundCue cue);
 int64_t CueDebounceWindowUs(SoundCue cue);
 EmbeddedMp3 CueMp3(SoundCue cue);
+// Level applied to the decoded cue, as a percentage of its recorded amplitude.
+int CueGainPercent(SoundCue cue);
 size_t CueIndex(SoundCue cue);
 
 struct CachedCuePcm {

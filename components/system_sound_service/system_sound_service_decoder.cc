@@ -117,6 +117,13 @@ const PsramVector<int16_t>* SystemSoundServiceImpl::GetOrDecodeCuePcm(SoundCue c
         return nullptr;
     }
 
+    const int gain_percent = CueGainPercent(cue);
+    if (gain_percent != 100) {
+        for (int16_t& sample : decoded_pcm) {
+            sample = ClampI32ToI16(static_cast<int32_t>(sample) * gain_percent / 100);
+        }
+    }
+
     std::lock_guard<std::mutex> lock(cache_mutex_);
     CachedCuePcm& cache_entry = cue_cache_[cue_index];
     if (!cache_entry.ready) {

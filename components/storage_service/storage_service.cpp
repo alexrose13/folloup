@@ -730,12 +730,18 @@ esp_err_t RunWithMountedFilesystem(MountedFilesystemHandler handler, void* conte
         return ESP_ERR_INVALID_STATE;
     }
 
-    WriteBusyGuard write_busy;
     SdCard& card = Card();
     esp_err_t err = ESP_OK;
     {
         {
             std::lock_guard<std::mutex> card_lock(s_card_mutex);
+            // The SDMMC driver would let us mount a card the computer is using, and two owners
+            // corrupt the filesystem. Reporting nothing also keeps the mode, which leaving OTG needs.
+            if (IsUsbModeActive()) {
+                ESP_LOGW(kTag, "SD access refused: the card is shared over USB");
+                return ESP_ERR_INVALID_STATE;
+            }
+            WriteBusyGuard write_busy;
             err = MountCardLocked(card);
             if (err == ESP_OK) {
                 err = handler(card.mount_point().c_str(), context);
@@ -806,6 +812,9 @@ esp_err_t RecoverAfterLightSleep()
         // Force a clean unmount + remount to re-run the card's init sequence.
         {
             std::lock_guard<std::mutex> card_lock(s_card_mutex);
+            if (IsUsbModeActive()) {
+                return ESP_ERR_INVALID_STATE;
+            }
             card.Unmount();
             err = MountCardLocked(card);
             if (err == ESP_OK) {

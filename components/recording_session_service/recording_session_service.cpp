@@ -595,41 +595,62 @@ bool HandlePowerPressUp(const Context&)
         return false;
     }
 
-    Phase phase = Phase::kIdle;
+    bool cancel = false;
     {
+        // One lock for the check and the change: the start cue can end at any moment, and a release
+        // that falls between the two would be lost and leave the take running.
         std::lock_guard<std::mutex> lock(s_mutex);
-        phase = s_snapshot.phase;
+        switch (s_snapshot.phase) {
+            case Phase::kArmed:
+                cancel = true;
+                break;
+            case Phase::kStartCue:
+                // Capture is already running, but the cue owns the transition out of kStartCue.
+                // Defer the finish rather than dropping it, otherwise a hold barely longer than
+                // the cue would record forever.
+                s_finish_pending_after_start_cue = true;
+                return true;
+            case Phase::kRecording:
+                s_snapshot.phase = Phase::kSaving;
+                s_snapshot.last_status_message = "Preparing recording";
+                NotifyLocked();
+                break;
+            default:
+                return false;
+        }
     }
 
-    if (phase == Phase::kArmed) {
+    // Outside the lock: recording_service reports back through HandleRecordingEvent, which takes it.
+    if (cancel) {
         (void)recording_service::Cancel();
         std::lock_guard<std::mutex> lock(s_mutex);
         ResetToIdleLocked();
         NotifyLocked();
         return true;
     }
-
-    // Released while the start cue is still playing: capture is already running, but the
-    // cue owns the transition out of kStartCue. Defer the finish rather than dropping it,
-    // otherwise a hold barely longer than the cue would record forever.
-    if (phase == Phase::kStartCue) {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        s_finish_pending_after_start_cue = true;
-        return true;
-    }
-
-    if (phase != Phase::kRecording) {
-        return false;
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        s_snapshot.phase = Phase::kSaving;
-        s_snapshot.last_status_message = "Preparing recording";
-        NotifyLocked();
-    }
     (void)recording_service::Finish();
     return true;
+}
+
+bool IsAwaitingTagSelection()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_snapshot.phase == Phase::kAwaitingTagSelection;
+}
+
+bool SaveWaitingTakeAsNote()
+{
+    if (!IsAwaitingTagSelection()) {
+        return false;
+    }
+    for (size_t index = 0; index < kTagOptions.size(); ++index) {
+        const TagOption& option = kTagOptions[index];
+        if (!option.is_discard && !option.is_topic &&
+            option.tag == recording_archive_service::RecordingTag::kNote) {
+            return SubmitTagSelection(static_cast<int>(index));
+        }
+    }
+    return false;
 }
 
 bool SubmitTagSelection(int selected_index)

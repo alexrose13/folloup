@@ -11,6 +11,7 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "followup_stack_monitor.h"
 #include "followup_task_config.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -39,9 +40,12 @@ constexpr uint32_t kPollIntervalMs = 250;
 constexpr int kMaxConsecutiveDeferrals = 2;
 // Delay before the next batch while recordings are still pending.
 constexpr std::array<int64_t, 4> kBackoffSeconds = {60, 5 * 60, 15 * 60, 60 * 60};
+// After a crash, leave the device usable for a while before transcribing on its own again, in case
+// that is what brought it down.
+constexpr int64_t kHoldAfterCrashUs = 5 * 60 * kUsPerSecond;
 // Same as clip_transcription_runtime's worker: loading a clip back off SD needs a
 // generously sized stack.
-constexpr uint32_t kRetryTaskStackWords = 8192;
+constexpr uint32_t kRetryTaskStackBytes = 8192;
 constexpr const char* kRetryTaskName = "transcribe_retry";
 
 std::mutex s_mutex;
@@ -55,6 +59,7 @@ std::atomic<bool> s_batch_in_flight{false};
 std::atomic<bool> s_queue_all_requested{false};
 std::atomic<bool> s_network_connected{false};
 std::atomic<bool> s_initialized{false};
+std::atomic<uint32_t> s_lowest_free_stack{UINT32_MAX};
 
 enum class ItemOutcome : uint8_t {
     kSucceeded = 0,
@@ -162,8 +167,21 @@ bool SubmitWhenFree(const recording_service::RecordedClipPtr& clip,
     return false;
 }
 
+ItemOutcome StopWithoutCharge(const std::string& recording_id)
+{
+    (void)recording_archive_service::MarkTranscriptionNotRun(recording_id);
+    return ItemOutcome::kStopBatch;
+}
+
 ItemOutcome RetryOne(const std::string& recording_id)
 {
+    // Counted before anything else, so that an attempt that crashes the device is counted too.
+    if (!recording_archive_service::MarkTranscriptionStarted(
+            recording_id, recording_archive_service::AttemptOrigin::kAutomatic)) {
+        ESP_LOGW(kTag, "Retry for %s: couldn't update its metadata", recording_id.c_str());
+        return ItemOutcome::kDeferred;
+    }
+
     recording_service::RecordedClipPtr clip = recording_archive_service::LoadClip(recording_id);
     if (!clip || clip->empty()) {
         return RecordFailure(recording_id, "Couldn't read the saved recording", true);
@@ -171,7 +189,7 @@ ItemOutcome RetryOne(const std::string& recording_id)
 
     auto pending = std::make_shared<PendingResult>();
     if (!SubmitWhenFree(clip, pending)) {
-        return ItemOutcome::kStopBatch;
+        return StopWithoutCharge(recording_id);
     }
     clip.reset();
 
@@ -187,7 +205,7 @@ ItemOutcome RetryOne(const std::string& recording_id)
     const transcription_service::Result& result = pending->result;
     if (!result.success) {
         if (result.retryable && !IsNetworkConnected()) {
-            return ItemOutcome::kStopBatch;  // Wi-Fi went away; not the recording's fault
+            return StopWithoutCharge(recording_id);  // Wi-Fi went away; not the recording's fault
         }
         return RecordFailure(
             recording_id,
@@ -293,6 +311,14 @@ void RetryTimerCallback(void*)
     }
 }
 
+int64_t RemainingCrashHoldUs()
+{
+    if (!recording_archive_service::RestartedAfterCrash()) {
+        return 0;
+    }
+    return std::max<int64_t>(0, kHoldAfterCrashUs - esp_timer_get_time());
+}
+
 // Leaves an already armed timer alone, so repeated calls can't keep pushing the retry back.
 void ArmRetryTimer()
 {
@@ -315,8 +341,10 @@ void ArmRetryTimer()
         return;
     }
     const size_t index = std::min(s_backoff_index.load(), kBackoffSeconds.size() - 1);
-    const esp_err_t err = esp_timer_start_once(
-        s_retry_timer, static_cast<uint64_t>(kBackoffSeconds[index] * kUsPerSecond));
+    const int64_t delay_us =
+        std::max(kBackoffSeconds[index] * kUsPerSecond, RemainingCrashHoldUs());
+    const esp_err_t err =
+        esp_timer_start_once(s_retry_timer, static_cast<uint64_t>(delay_us));
     if (err != ESP_OK) {
         ESP_LOGW(kTag, "Failed to arm retry timer: %s", esp_err_to_name(err));
         return;
@@ -375,6 +403,7 @@ void RunBatch()
 void RetryTaskEntry(void*)
 {
     RunBatch();
+    followup_task_config::LogStackLowWater(&s_lowest_free_stack);
     vTaskDelete(nullptr);
 }
 
@@ -392,7 +421,7 @@ bool StartBatch()
     }
 
     const BaseType_t created = xTaskCreatePinnedToCore(
-        RetryTaskEntry, kRetryTaskName, kRetryTaskStackWords, nullptr,
+        RetryTaskEntry, kRetryTaskName, kRetryTaskStackBytes, nullptr,
         followup_task_config::kPriorityTranscriptionRetry, nullptr, followup_task_config::kAppCore);
     if (created != pdPASS) {
         ESP_LOGW(kTag, "Retry batch task creation failed");
@@ -447,6 +476,10 @@ bool RetryPending()
         return false;
     }
     s_backoff_index.store(0);
+    if (RemainingCrashHoldUs() > 0) {
+        ArmRetryTimer();
+        return false;
+    }
     return StartBatch();
 }
 

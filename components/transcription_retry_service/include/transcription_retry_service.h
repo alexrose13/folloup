@@ -45,7 +45,7 @@ Snapshot GetSnapshot();
 void SetNetworkConnected(bool connected);
 
 // Starts a background batch now. No-op (returns false) if one is running, nothing is pending, or
-// Wi-Fi or the API key is missing.
+// Wi-Fi or the API key is missing. For the first minutes after a crash it only schedules the batch.
 bool RetryPending();
 
 // Makes sure a retry is due soon if anything is pending. Unlike RetryPending this leaves a delay,

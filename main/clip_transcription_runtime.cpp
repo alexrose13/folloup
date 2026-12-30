@@ -5,6 +5,7 @@
 
 #include "epaper_ui/toast.h"
 #include "esp_log.h"
+#include "followup_stack_monitor.h"
 #include "followup_task_config.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -17,9 +18,10 @@ namespace {
 using recording_session_service::ArchivedTranscriptionStart;
 
 constexpr const char* kTag = "ClipTranscribe";
-constexpr uint32_t kWorkerStackWords = 8192;
+constexpr uint32_t kWorkerStackBytes = 8192;
 
 std::atomic<bool> s_worker_active{false};
+std::atomic<uint32_t> s_lowest_free_stack{UINT32_MAX};
 
 void TranscribeWorker(void* arg)
 {
@@ -34,6 +36,7 @@ void TranscribeWorker(void* arg)
     }
     // vTaskDelete never returns, so nothing left on this stack would be destroyed.
     recording_id.reset();
+    followup_task_config::LogStackLowWater(&s_lowest_free_stack);
     s_worker_active.store(false, std::memory_order_release);
     vTaskDelete(nullptr);
 }
@@ -53,7 +56,7 @@ bool TranscribeAsync(const std::string& recording_id)
 
     auto* recording_id_arg = new std::string(recording_id);
     const BaseType_t created = xTaskCreatePinnedToCore(
-        TranscribeWorker, "clip_txcribe", kWorkerStackWords, recording_id_arg,
+        TranscribeWorker, "clip_txcribe", kWorkerStackBytes, recording_id_arg,
         followup_task_config::kPriorityGemini, nullptr, followup_task_config::kAppCore);
     if (created != pdPASS) {
         delete recording_id_arg;

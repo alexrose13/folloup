@@ -1418,3 +1418,18 @@ the first attempt despite the size of the change (two new screens' full
 10-step-checklist wiring plus a complete removal across ~20 files).
 
 Verified on-device: Craig confirmed "much better."
+
+## ~~Recording a to-do crashes at "Transcribing" and leaves it audio-only~~ — resolved
+
+Every tagged take crashed with `A stack overflow in task input_callbacks` right
+after `Transcription intent: in_flight=1`, after the WAV and metadata were
+saved. Choosing a tag runs the save, the page updates and the start of the
+transcription on that task, whose `4096` was bytes, not words as its name said;
+static analysis of the ELF puts that path at a little over 4 KB.
+
+Fixed by giving `input_callbacks` 8 KB (and `gemini_worker` 10 KB,
+`arc_refresh` 6 KB), logging new stack lows, and counting transcription
+attempts on SD before they start so a crash can't repeat on every boot.
+
+Verified: clean build, and the retry and metadata logic tested on a PC,
+including simulated restarts. Not yet confirmed on the device.

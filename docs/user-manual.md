@@ -134,7 +134,10 @@ the status bar shows how many are waiting.
 Gemini was busy), you'll see "Transcription failed, will retry" and the
 recording joins the same queue. Folloup tries again after a minute, then at
 longer intervals, and stops after five failed attempts. You can record as
-usual while the queue is being worked through. To try again yourself, use
+usual while the queue is being worked through. If Folloup restarts in the
+middle of a transcription, the recording stays queued too; if the restart was
+a crash, the queue waits five minutes and gives up on a recording after two
+such attempts. To try again yourself, use
 **Transcribe** (see [below](#transcribing-audio-only-recordings)).
 
 ## The Home screen

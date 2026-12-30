@@ -1,5 +1,6 @@
 #include "gemini_service.h"
 
+#include <atomic>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -20,6 +21,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "followup_stack_monitor.h"
 #include "followup_task_config.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -53,8 +55,9 @@ constexpr int kGenerateTimeoutMs = 180000;
 // Shared by every Gemini-backed worker job (auth, transcription, summary, offline retry) --
 // see RunOnWorker below. One persistent task sized for the heaviest job (HTTPS/TLS) rather
 // than four separate one-off tasks: internal DRAM on this board is too tight to reserve
-// four 32KB stacks concurrently, and per-call task creation fails once the heap fragments.
-constexpr uint32_t kWorkerTaskStackWords = 8192;
+// four such stacks concurrently, and per-call task creation fails once the heap fragments.
+// In bytes. Validating the server's certificate is the deepest known path, at about 5 KB.
+constexpr uint32_t kWorkerTaskStackBytes = 10240;
 constexpr const char* kWorkerTaskName = "gemini_worker";
 
 // Audio transcription (resumable file upload + generateContent-with-fileData).
@@ -92,6 +95,7 @@ struct HttpResponse {
 std::mutex s_worker_mutex;
 std::deque<std::function<void()>> s_worker_jobs;
 TaskHandle_t s_worker_task = nullptr;
+std::atomic<uint32_t> s_lowest_free_stack{UINT32_MAX};
 
 void WorkerTaskFn(void*)
 {
@@ -110,6 +114,7 @@ void WorkerTaskFn(void*)
             }
             if (job) {
                 job();
+                followup_task_config::LogStackLowWater(&s_lowest_free_stack);
             }
         }
     }
@@ -126,7 +131,7 @@ void EnsureWorkerStarted()
     const BaseType_t created = xTaskCreatePinnedToCore(
         WorkerTaskFn,
         kWorkerTaskName,
-        kWorkerTaskStackWords,
+        kWorkerTaskStackBytes,
         nullptr,
         followup_task_config::kPriorityGemini,
         &s_worker_task,

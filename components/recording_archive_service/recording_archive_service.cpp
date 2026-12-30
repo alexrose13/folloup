@@ -1,5 +1,6 @@
 #include "recording_archive_service.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -15,6 +16,8 @@
 
 #include "cJSON.h"
 #include "esp_log.h"
+#include "esp_random.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "followup_task_config.h"
 #include "freertos/FreeRTOS.h"
@@ -241,6 +244,7 @@ std::string SerializeMetadata(const ArchiveMetadata& metadata)
     cJSON_AddBoolToObject(root, "has_transcript", metadata.has_transcript);
     cJSON_AddBoolToObject(root, "pending_transcription", metadata.pending_transcription);
     cJSON_AddNumberToObject(root, "transcription_attempts", metadata.transcription_attempts);
+    cJSON_AddNumberToObject(root, "transcription_boot_id", metadata.transcription_boot_id);
     cJSON_AddStringToObject(root, "tag", TagName(metadata.tag));
     cJSON_AddBoolToObject(root, "completed", metadata.completed);
     cJSON_AddNumberToObject(root, "completed_unix_seconds",
@@ -267,7 +271,35 @@ std::string SerializeMetadata(const ArchiveMetadata& metadata)
     return json;
 }
 
-bool ParseMetadata(const std::string& json, ArchiveMetadata* metadata)
+uint32_t CurrentBootId()
+{
+    static const uint32_t boot_id = esp_random() | 1U;  // never 0, which means "no attempt"
+    return boot_id;
+}
+
+// An attempt from an earlier boot without an outcome was cut short by a restart. Queue it again
+// while it has attempts left, otherwise say why it stopped. Returns true if it changed anything.
+bool ResolveInterruptedTranscription(ArchiveMetadata* metadata)
+{
+    if (metadata->transcription_boot_id == 0 ||
+        metadata->transcription_boot_id == CurrentBootId()) {
+        return false;
+    }
+    metadata->transcription_boot_id = 0;
+    if (metadata->has_transcript) {
+        return true;
+    }
+    const int limit =
+        RestartedAfterCrash() ? kMaxCrashedTranscriptionAttempts : kMaxTranscriptionAttempts;
+    metadata->pending_transcription = metadata->transcription_attempts < limit;
+    metadata->last_transcription_error = "The device restarted during transcription";
+    return true;
+}
+
+// `was_interrupted` tells the caller that the result differs from what is on SD (see
+// ResolveInterruptedTranscription).
+bool ParseMetadata(const std::string& json, ArchiveMetadata* metadata,
+                   bool* was_interrupted = nullptr)
 {
     if (metadata == nullptr) {
         return false;
@@ -319,6 +351,11 @@ bool ParseMetadata(const std::string& json, ArchiveMetadata* metadata)
         parsed.transcription_attempts = transcription_attempts->valueint;
     }
 
+    cJSON* transcription_boot_id = cJSON_GetObjectItemCaseSensitive(root, "transcription_boot_id");
+    if (cJSON_IsNumber(transcription_boot_id)) {
+        parsed.transcription_boot_id = static_cast<uint32_t>(transcription_boot_id->valuedouble);
+    }
+
     cJSON* tag = cJSON_GetObjectItemCaseSensitive(root, "tag");
     if (cJSON_IsString(tag) && tag->valuestring != nullptr) {
         if (std::strcmp(tag->valuestring, "task") == 0) {
@@ -368,6 +405,10 @@ bool ParseMetadata(const std::string& json, ArchiveMetadata* metadata)
     }
 
     cJSON_Delete(root);
+    const bool interrupted = ResolveInterruptedTranscription(&parsed);
+    if (was_interrupted != nullptr) {
+        *was_interrupted = interrupted;
+    }
     *metadata = parsed;
     return true;
 }
@@ -475,6 +516,10 @@ esp_err_t SaveClipOnMountedFilesystem(const char* mount_point, void* context)
     metadata.duration_ms = save->clip->duration_ms();
     metadata.has_transcript = false;
     metadata.pending_transcription = save->options.pending_transcription;
+    if (save->options.transcription_started) {
+        metadata.transcription_attempts = 1;
+        metadata.transcription_boot_id = CurrentBootId();
+    }
     metadata.tag = save->options.tag;
 
     result.clip_saved = AdoptClipFile(result.recording_path, *save->clip);
@@ -563,6 +608,7 @@ esp_err_t SaveTranscriptOnMountedFilesystem(const char* mount_point, void* conte
         metadata.has_transcript = true;
         metadata.pending_transcription = false;
         metadata.transcription_attempts = 0;
+        metadata.transcription_boot_id = 0;
         metadata.last_transcription_error.clear();
         const std::string updated_json = SerializeMetadata(metadata);
         ESP_LOGI(kTag,
@@ -634,6 +680,8 @@ esp_err_t ScanDirectoryInto(const std::string& directory, Snapshot* snapshot)
         return ESP_FAIL;
     }
 
+    // Written back below, so that giving up after a crash still holds on the boot after this one.
+    std::vector<ArchiveMetadata> interrupted_transcriptions;
     esp_err_t status = ESP_OK;
     while (true) {
         errno = 0;
@@ -658,8 +706,12 @@ esp_err_t ScanDirectoryInto(const std::string& directory, Snapshot* snapshot)
             break;
         }
         ArchiveMetadata metadata = {};
-        if (!ParseMetadata(json, &metadata)) {
+        bool was_interrupted = false;
+        if (!ParseMetadata(json, &metadata, &was_interrupted)) {
             continue;  // corrupt metadata; skip this entry
+        }
+        if (was_interrupted) {
+            interrupted_transcriptions.push_back(metadata);
         }
 
         snapshot->recording_count++;
@@ -686,6 +738,12 @@ esp_err_t ScanDirectoryInto(const std::string& directory, Snapshot* snapshot)
         }
     }
     closedir(dir);
+
+    for (const ArchiveMetadata& metadata : interrupted_transcriptions) {
+        const std::string json = SerializeMetadata(metadata);
+        (void)WriteFileBytes(JoinPath(directory, metadata.recording_id + ".json"), json.data(),
+                             json.size());
+    }
     return status;
 }
 
@@ -819,6 +877,8 @@ struct MutateContext {
     bool set_pending_transcription = false;
     bool pending_transcription = false;
     bool reset_transcription_attempts = false;
+    bool start_transcription = false;
+    bool undo_start_transcription = false;
     bool record_transcription_failure = false;
     std::string transcription_error = {};
     bool transcription_retryable = false;
@@ -878,12 +938,27 @@ esp_err_t MutateMetadataOnMountedFilesystem(const char* mount_point, void* conte
     }
     if (mutate->reset_transcription_attempts) {
         metadata.transcription_attempts = 0;
+        metadata.transcription_boot_id = 0;
     }
-    if (mutate->record_transcription_failure) {
-        metadata.last_transcription_error = mutate->transcription_error;
+    if (mutate->start_transcription) {
         metadata.transcription_attempts = mutate->attempt_origin == AttemptOrigin::kUser
                                               ? 1
                                               : metadata.transcription_attempts + 1;
+        metadata.transcription_boot_id = CurrentBootId();
+    }
+    if (mutate->undo_start_transcription && metadata.transcription_boot_id != 0) {
+        metadata.transcription_attempts = std::max(0, metadata.transcription_attempts - 1);
+        metadata.transcription_boot_id = 0;
+    }
+    if (mutate->record_transcription_failure) {
+        metadata.last_transcription_error = mutate->transcription_error;
+        if (metadata.transcription_boot_id == 0) {
+            // Not counted by MarkTranscriptionStarted.
+            metadata.transcription_attempts = mutate->attempt_origin == AttemptOrigin::kUser
+                                                  ? 1
+                                                  : metadata.transcription_attempts + 1;
+        }
+        metadata.transcription_boot_id = 0;
         metadata.pending_transcription =
             mutate->transcription_retryable &&
             metadata.transcription_attempts < kMaxTranscriptionAttempts;
@@ -1436,7 +1511,7 @@ void RefreshAsync()
         return;  // a reconcile scan is already running
     }
     const BaseType_t created =
-        xTaskCreatePinnedToCore(RefreshWorkerTask, "arc_refresh", 4096, nullptr,
+        xTaskCreatePinnedToCore(RefreshWorkerTask, "arc_refresh", 6144, nullptr,
                                 followup_task_config::kPriorityStorage, nullptr,
                                 followup_task_config::kSystemCore);
     if (created != pdPASS) {
@@ -1576,6 +1651,46 @@ bool QueueAudioOnlyTranscriptions(int* count)
         (void)Refresh();  // once, rather than after every recording
     }
     return ok && status == ESP_OK;
+}
+
+bool RestartedAfterCrash()
+{
+    switch (esp_reset_reason()) {
+        case ESP_RST_PANIC:
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:
+        case ESP_RST_BROWNOUT:
+        case ESP_RST_CPU_LOCKUP:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool MarkTranscriptionStarted(const std::string& recording_id, AttemptOrigin origin)
+{
+    if (recording_id.empty()) {
+        return false;
+    }
+    MutateContext context = {};
+    context.recording_id = recording_id.c_str();
+    context.start_transcription = true;
+    context.attempt_origin = origin;
+    (void)storage_service::RunWithMountedFilesystem(MutateMetadataOnMountedFilesystem, &context);
+    return context.applied;  // no Refresh: none of the counts change
+}
+
+bool MarkTranscriptionNotRun(const std::string& recording_id)
+{
+    if (recording_id.empty()) {
+        return false;
+    }
+    MutateContext context = {};
+    context.recording_id = recording_id.c_str();
+    context.undo_start_transcription = true;
+    (void)storage_service::RunWithMountedFilesystem(MutateMetadataOnMountedFilesystem, &context);
+    return context.applied;
 }
 
 FailureResult SaveTranscriptionFailure(const std::string& recording_id,

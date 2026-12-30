@@ -458,6 +458,8 @@ ArchivedTranscriptionStart BeginArchivedTranscription(const std::string& recordi
         s_pending_recording_id = recording_id;
     }
 
+    (void)recording_archive_service::MarkTranscriptionStarted(
+        recording_id, recording_archive_service::AttemptOrigin::kUser);
     if (transcription_service::BeginTranscription(clip)) {
         std::lock_guard<std::mutex> lock(s_mutex);
         s_snapshot.phase = Phase::kTranscribing;
@@ -474,6 +476,7 @@ ArchivedTranscriptionStart BeginArchivedTranscription(const std::string& recordi
         return queue();  // something else took the slot in the meantime
     }
     // Couldn't start (e.g. no API key): surface the reason.
+    (void)recording_archive_service::MarkTranscriptionNotRun(recording_id);
     std::lock_guard<std::mutex> lock(s_mutex);
     s_snapshot.phase = Phase::kFailed;
     s_snapshot.request_in_flight = false;
@@ -717,6 +720,7 @@ bool SubmitTagSelection(int selected_index)
     const bool gemini_ready = s_network_connected.load(std::memory_order_relaxed) &&
                               gemini_service::GetSnapshot().runtime.ready;
     options.pending_transcription = !gemini_ready;
+    options.transcription_started = gemini_ready;
     ESP_LOGI(kTag,
              "Starting archive save: tag=%s samples=%u duration_ms=%lu",
              recording_archive_service::TagName(options.tag),

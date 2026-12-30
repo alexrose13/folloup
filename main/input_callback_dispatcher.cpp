@@ -1,12 +1,14 @@
 #include "input_callback_dispatcher.h"
 
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <utility>
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "followup_stack_monitor.h"
 #include "followup_task_config.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -15,7 +17,10 @@ namespace {
 
 constexpr const char* kTag = "InputDispatch";
 constexpr const char* kTaskName = "input_callbacks";
-constexpr uint32_t kTaskStackWords = 4096;
+// In bytes (ESP-IDF's xTaskCreate doesn't take words). Callbacks on this task are not all light:
+// choosing a tag saves the clip to SD, updates the pages and starts the transcription, which alone
+// needs over 4 KB. Has to stay in internal RAM, because saving also writes NVS.
+constexpr uint32_t kTaskStackBytes = 8192;
 constexpr size_t kMaxPendingCallbacks = 64;
 
 struct PendingCallback {
@@ -28,6 +33,7 @@ std::mutex s_mutex;
 std::deque<PendingCallback> s_callbacks = {};
 TaskHandle_t s_task = nullptr;
 size_t s_dropped_callback_count = 0;
+std::atomic<uint32_t> s_lowest_free_stack{UINT32_MAX};
 
 void WorkerTask(void*) {
     while (true) {
@@ -52,6 +58,7 @@ void WorkerTask(void*) {
 
             if (callback) {
                 callback();
+                followup_task_config::LogStackLowWater(&s_lowest_free_stack);
             }
         }
     }
@@ -73,7 +80,7 @@ void InputCallbackDispatcher::Initialize() {
     const BaseType_t created = xTaskCreatePinnedToCore(
         WorkerTask,
         kTaskName,
-        kTaskStackWords,
+        kTaskStackBytes,
         nullptr,
         followup_task_config::kPriorityTouch,
         &s_task,

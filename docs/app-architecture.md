@@ -842,6 +842,20 @@ On single-core builds, the shared task config maps the app core back to CPU0.
 | `timezone_sync` | `timezone_service` | 2 | CPU0 | SNTP sync, system-time update, and RTC writeback. |
 | `transcribe_retry` | `transcription_retry_service` | 2 | CPU1 | One-shot batch that transcribes queued recordings (offline, temporarily failed, or queued by the user), re-armed by a backoff timer while any are pending. Runs on its own task rather than `gemini_service`'s shared worker: it blocks waiting on a transcription result that is itself queued onto that same worker, which would otherwise never get a turn to run. |
 
+Stack sizes passed to `xTaskCreatePinnedToCore` are **bytes** in ESP-IDF, even
+though many constants here are still named `...StackWords`. `input_callbacks`
+runs whatever an input triggers, including saving a take and starting its
+transcription, so it has 8 KB; `gemini_worker` runs TLS and the transcript
+save on 10 KB. These two, `clip_txcribe` and `transcribe_retry` log each new
+stack low through `followup_stack_monitor.h` (`StackMonitor` tag).
+
+Transcription attempts are counted on SD before they start
+(`recording_archive_service::MarkTranscriptionStarted`), tagged with a per-boot
+id. An attempt that a later boot finds unfinished is queued again: up to 5
+attempts normally, 2 if that boot followed a crash. After a crash,
+`transcription_retry_service` also leaves the first 5 minutes free of automatic
+batches, so a crash during transcription can't become a boot loop.
+
 The mapping intentionally keeps long-running SD work below input and audio
 capture. Future tasks should be added to `task_config` first, with a short
 ownership rationale, rather than using local priority/core literals.

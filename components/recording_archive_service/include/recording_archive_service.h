@@ -30,8 +30,11 @@ struct RecordingMetadata {
     // saved while Gemini wasn't ready, its last attempt hit a temporary error, or the user queued
     // it.
     bool pending_transcription = false;
-    // Failed attempts since the user last asked for a transcript. Bounds the automatic retries.
+    // Attempts started since the user last asked for a transcript. Bounds the automatic retries.
     int transcription_attempts = 0;
+    // Identifies the boot whose transcription attempt has no outcome yet; 0 when there is none.
+    // Still set on a later boot means the device restarted mid-attempt (see ParseMetadata).
+    uint32_t transcription_boot_id = 0;
     RecordingTag tag = RecordingTag::kNote;
     bool completed = false;
     // Set to std::time(nullptr) the moment `completed` first flips true (cleared back to 0 if
@@ -79,6 +82,9 @@ struct SaveOptions {
     // Caller-computed: true when Gemini wasn't ready at save time, so the saved recording should
     // be flagged for one automatic retry attempt later.
     bool pending_transcription = false;
+    // The caller is about to transcribe the clip: saved as a started attempt (see
+    // MarkTranscriptionStarted), so a restart before it finishes leaves the recording queued.
+    bool transcription_started = false;
 };
 
 struct SaveResult {
@@ -165,8 +171,14 @@ bool QueueTranscription(const std::string& recording_id);
 // Returns false if the archive couldn't be read or some recordings couldn't be updated.
 bool QueueAudioOnlyTranscriptions(int* count);
 
-// Automatic retries stop after this many failed attempts; a manual Transcribe starts over.
+// Automatic retries stop after this many attempts; a manual Transcribe starts over.
 inline constexpr int kMaxTranscriptionAttempts = 5;
+// Lower limit when an attempt was cut short by a crash, so that a recording (or a bug) that brings
+// the device down can't keep doing it on every boot.
+inline constexpr int kMaxCrashedTranscriptionAttempts = 2;
+
+// True when this boot follows a panic, watchdog reset or brownout.
+bool RestartedAfterCrash();
 
 enum class AttemptOrigin : uint8_t {
     // A new recording or a manual Transcribe: starts the attempt count over.
@@ -179,6 +191,13 @@ struct FailureResult {
     // Whether the recording stays queued for an automatic retry.
     bool still_pending = false;
 };
+
+// Counts an attempt on SD before it starts, because an attempt that crashes the device never gets
+// to report a failure. Follow with SaveTranscript, SaveTranscriptionFailure, or
+// MarkTranscriptionNotRun. Returns false if it couldn't be saved.
+bool MarkTranscriptionStarted(const std::string& recording_id, AttemptOrigin origin);
+// Takes back a started attempt that ended through no fault of the recording (e.g. Wi-Fi dropped).
+bool MarkTranscriptionNotRun(const std::string& recording_id);
 
 // Records why the most recent transcription attempt failed (has_transcript stays false), and keeps
 // the recording queued if the failure is `retryable` and it has attempts left. The message is

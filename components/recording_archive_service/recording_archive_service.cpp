@@ -240,6 +240,7 @@ std::string SerializeMetadata(const ArchiveMetadata& metadata)
     cJSON_AddNumberToObject(root, "duration_ms", metadata.duration_ms);
     cJSON_AddBoolToObject(root, "has_transcript", metadata.has_transcript);
     cJSON_AddBoolToObject(root, "pending_transcription", metadata.pending_transcription);
+    cJSON_AddNumberToObject(root, "transcription_attempts", metadata.transcription_attempts);
     cJSON_AddStringToObject(root, "tag", TagName(metadata.tag));
     cJSON_AddBoolToObject(root, "completed", metadata.completed);
     cJSON_AddNumberToObject(root, "completed_unix_seconds",
@@ -311,6 +312,12 @@ bool ParseMetadata(const std::string& json, ArchiveMetadata* metadata)
 
     cJSON* pending_transcription = cJSON_GetObjectItemCaseSensitive(root, "pending_transcription");
     parsed.pending_transcription = cJSON_IsTrue(pending_transcription);
+
+    cJSON* transcription_attempts =
+        cJSON_GetObjectItemCaseSensitive(root, "transcription_attempts");
+    if (cJSON_IsNumber(transcription_attempts)) {
+        parsed.transcription_attempts = transcription_attempts->valueint;
+    }
 
     cJSON* tag = cJSON_GetObjectItemCaseSensitive(root, "tag");
     if (cJSON_IsString(tag) && tag->valuestring != nullptr) {
@@ -555,6 +562,7 @@ esp_err_t SaveTranscriptOnMountedFilesystem(const char* mount_point, void* conte
     if (ReadTextFile(result.metadata_path, &metadata_json) && ParseMetadata(metadata_json, &metadata)) {
         metadata.has_transcript = true;
         metadata.pending_transcription = false;
+        metadata.transcription_attempts = 0;
         metadata.last_transcription_error.clear();
         const std::string updated_json = SerializeMetadata(metadata);
         ESP_LOGI(kTag,
@@ -810,8 +818,11 @@ struct MutateContext {
     RecordingTag tag = RecordingTag::kNote;
     bool set_pending_transcription = false;
     bool pending_transcription = false;
-    bool set_transcription_error = false;
+    bool reset_transcription_attempts = false;
+    bool record_transcription_failure = false;
     std::string transcription_error = {};
+    bool transcription_retryable = false;
+    AttemptOrigin attempt_origin = AttemptOrigin::kUser;
     bool set_topic_ids = false;
     std::vector<std::string> topic_ids = {};
     bool applied = false;
@@ -865,8 +876,19 @@ esp_err_t MutateMetadataOnMountedFilesystem(const char* mount_point, void* conte
     if (mutate->set_pending_transcription) {
         metadata.pending_transcription = mutate->pending_transcription;
     }
-    if (mutate->set_transcription_error) {
+    if (mutate->reset_transcription_attempts) {
+        metadata.transcription_attempts = 0;
+    }
+    if (mutate->record_transcription_failure) {
         metadata.last_transcription_error = mutate->transcription_error;
+        metadata.transcription_attempts = mutate->attempt_origin == AttemptOrigin::kUser
+                                              ? 1
+                                              : metadata.transcription_attempts + 1;
+        metadata.pending_transcription =
+            mutate->transcription_retryable &&
+            metadata.transcription_attempts < kMaxTranscriptionAttempts;
+        // Reported back to the caller.
+        mutate->pending_transcription = metadata.pending_transcription;
     }
     if (mutate->set_topic_ids) {
         metadata.topic_ids = mutate->topic_ids;
@@ -1508,20 +1530,73 @@ bool ClearPendingTranscription(const std::string& recording_id)
     return context.applied;
 }
 
-bool SaveTranscriptionFailure(const std::string& recording_id, const std::string& error_message)
+bool QueueTranscription(const std::string& recording_id)
 {
     if (recording_id.empty()) {
         return false;
     }
     MutateContext context = {};
     context.recording_id = recording_id.c_str();
-    context.set_transcription_error = true;
-    context.transcription_error = error_message;
+    context.set_pending_transcription = true;
+    context.pending_transcription = true;
+    context.reset_transcription_attempts = true;
     (void)storage_service::RunWithMountedFilesystem(MutateMetadataOnMountedFilesystem, &context);
     if (context.applied) {
         (void)Refresh();
     }
     return context.applied;
+}
+
+bool QueueAudioOnlyTranscriptions(int* count)
+{
+    int queued = 0;
+    bool ok = true;
+    esp_err_t status = ESP_OK;
+    for (const RecordingEntry& entry : ListRecordings(&status)) {
+        if (entry.metadata.has_transcript || !entry.has_audio_file) {
+            continue;
+        }
+        MutateContext context = {};
+        context.recording_id = entry.recording_id.c_str();
+        context.set_pending_transcription = true;
+        context.pending_transcription = true;
+        context.reset_transcription_attempts = true;
+        (void)storage_service::RunWithMountedFilesystem(MutateMetadataOnMountedFilesystem,
+                                                        &context);
+        if (context.applied) {
+            queued++;
+        } else {
+            ok = false;
+        }
+    }
+    if (count != nullptr) {
+        *count = queued;
+    }
+    if (queued > 0) {
+        (void)Refresh();  // once, rather than after every recording
+    }
+    return ok && status == ESP_OK;
+}
+
+FailureResult SaveTranscriptionFailure(const std::string& recording_id,
+                                       const std::string& error_message, bool retryable,
+                                       AttemptOrigin origin)
+{
+    if (recording_id.empty()) {
+        return {};
+    }
+    MutateContext context = {};
+    context.recording_id = recording_id.c_str();
+    context.record_transcription_failure = true;
+    context.transcription_error = error_message;
+    context.transcription_retryable = retryable;
+    context.attempt_origin = origin;
+    (void)storage_service::RunWithMountedFilesystem(MutateMetadataOnMountedFilesystem, &context);
+    if (!context.applied) {
+        return {};
+    }
+    (void)Refresh();
+    return {.saved = true, .still_pending = context.pending_transcription};
 }
 
 bool MarkRecordingFollowUp(const std::string& recording_id, bool follow_up,

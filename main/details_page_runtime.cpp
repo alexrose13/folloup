@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 
+#include "clip_transcription_runtime.h"
 #include "epaper_ui/details_page.h"
 #include "esp_log.h"
 #include "followup_task_config.h"
@@ -16,7 +17,6 @@
 #include "page_navigation/page_focus_projection.h"
 #include "playback_service.h"
 #include "recording_archive_service.h"
-#include "recording_session_service.h"
 #include "topic_service.h"
 #include "ui_refresh_runtime.h"
 
@@ -38,23 +38,7 @@ std::string s_edit_topics_recording_id;
 // modal item i, so a submitted checked-items vector can be mapped straight back to ids.
 std::vector<std::string> s_edit_topics_ids;
 
-// Re-transcription runs on a short-lived worker: reloading the WAV and starting the pipeline is far
-// too stack-heavy for the input/touch task that dispatches the tap. The flag serializes it to one
-// at a time (BeginArchivedTranscription also refuses to start over an in-flight request).
-constexpr uint32_t kTranscribeWorkerStackWords = 8192;
-std::atomic<bool> s_transcribe_worker_active{false};
-
-void TranscribeWorker(void* arg)
-{
-    std::unique_ptr<std::string> recording_id(static_cast<std::string*>(arg));
-    if (recording_id != nullptr) {
-        (void)recording_session_service::BeginArchivedTranscription(*recording_id);
-    }
-    s_transcribe_worker_active.store(false, std::memory_order_release);
-    vTaskDelete(nullptr);
-}
-
-// Playback streams the recording's WAV to the codec; like transcription it runs on
+// Playback streams the recording's WAV to the codec; it runs on
 // a short-lived worker (off the input task) and is serialized to one at a time.
 constexpr uint32_t kPlaybackWorkerStackWords = 4096;
 std::atomic<bool> s_playback_worker_active{false};
@@ -292,25 +276,7 @@ void RequestTranscribe()
         std::lock_guard<std::mutex> lock(s_mutex);
         recording_id = s_coordinator.recording_id();
     }
-    if (recording_id.empty()) {
-        return;
-    }
-    // Serialize to one re-transcription at a time; kick it off on a dedicated worker (never on the
-    // input task that dispatched us). The worker reuses the live transcription pipeline, so the same
-    // toasts fire and the transcript is saved to SD; app_shell re-syncs this page on completion.
-    bool expected = false;
-    if (!s_transcribe_worker_active.compare_exchange_strong(expected, true,
-                                                            std::memory_order_acq_rel)) {
-        return;
-    }
-    auto* recording_id_arg = new std::string(std::move(recording_id));
-    const BaseType_t created = xTaskCreatePinnedToCore(
-        TranscribeWorker, "det_txcribe", kTranscribeWorkerStackWords, recording_id_arg,
-        followup_task_config::kPriorityGemini, nullptr, followup_task_config::kAppCore);
-    if (created != pdPASS) {
-        delete recording_id_arg;
-        s_transcribe_worker_active.store(false, std::memory_order_release);
-    }
+    (void)clip_transcription_runtime::TranscribeAsync(recording_id);
 }
 
 void RequestPlay()

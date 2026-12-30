@@ -76,6 +76,8 @@ struct Snapshot {
     std::string last_status_message = {};
     std::string last_error_code = {};
     std::string last_error_message = {};
+    // The transcription that just failed is queued for an automatic retry.
+    bool will_retry_transcription = false;
 };
 
 struct Event {
@@ -114,8 +116,14 @@ bool HandlePowerPressUp(const Context& context);
 bool SubmitTagSelection(int selected_index);
 // Re-run transcription on an already-archived recording (e.g. an audio-only idea). Reuses the
 // live transcription pipeline: on success the transcript is saved to SD and the usual toasts
-// fire. Returns false if it can't start (busy, clip unreadable, provider not ready).
-bool BeginArchivedTranscription(const std::string& recording_id);
+// fire. If the transcription slot is taken or Gemini isn't reachable, the recording is queued for
+// transcription_retry_service instead.
+enum class ArchivedTranscriptionStart : uint8_t {
+    kStarted = 0,
+    kQueued,
+    kFailed,  // surfaced through the event handler as Phase::kFailed
+};
+ArchivedTranscriptionStart BeginArchivedTranscription(const std::string& recording_id);
 
 void HandleRecordingEvent(const recording_service::Event& event);
 void HandleTranscriptionEvent(const transcription_service::Event& event);

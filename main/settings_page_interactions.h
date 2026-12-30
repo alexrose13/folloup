@@ -17,6 +17,7 @@ enum class ActivateIntent : uint8_t {
     kShowStorage,
     kShowTodos,
     kShowTopics,
+    kTranscribeAll,
     kShowOnboarding,
 };
 
@@ -35,6 +36,7 @@ struct ActivateCallbacks {
     std::function<void()> show_storage;
     std::function<void()> show_todos;
     std::function<void()> show_topics;
+    std::function<void()> transcribe_all;
     std::function<void()> show_onboarding;
 };
 

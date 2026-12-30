@@ -82,6 +82,7 @@ std::vector<TodosPageCoordinator::TimelineGroup> TodosPageCoordinator::BuildGrou
         timeline_entry.recording_id = entry.recording_id;
         timeline_entry.recording_path = entry.recording_path;
         timeline_entry.has_audio_file = entry.has_audio_file;
+        timeline_entry.has_transcript = has_transcription;
         timeline_entry.follow_up = entry.metadata.follow_up;
         timeline_entry.follow_up_completed = entry.metadata.follow_up_completed;
         timeline_entry.completed = entry.metadata.completed;

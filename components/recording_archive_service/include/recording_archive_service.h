@@ -26,9 +26,12 @@ struct RecordingMetadata {
     bool time_valid = false;
     uint32_t duration_ms = 0;
     bool has_transcript = false;
-    // Set when a recording is saved while Gemini isn't ready (no Wi-Fi / not authenticated) so a
-    // background worker can retry it once, automatically, the next time Gemini becomes ready.
+    // Set while transcription_retry_service should transcribe this recording by itself: it was
+    // saved while Gemini wasn't ready, its last attempt hit a temporary error, or the user queued
+    // it.
     bool pending_transcription = false;
+    // Failed attempts since the user last asked for a transcript. Bounds the automatic retries.
+    int transcription_attempts = 0;
     RecordingTag tag = RecordingTag::kNote;
     bool completed = false;
     // Set to std::time(nullptr) the moment `completed` first flips true (cleared back to 0 if
@@ -43,7 +46,7 @@ struct RecordingMetadata {
     // Human-readable reason the most recent transcription attempt failed. Empty when there's
     // been no failure on record, or once has_transcript is true -- SaveTranscript clears it on
     // success. Set by SaveTranscriptionFailure, called from whichever attempt (the initial
-    // post-recording transcribe, a manual retry, or the one automatic offline-retry) sees the
+    // post-recording transcribe, a manual retry, or an automatic retry) sees the
     // failure.
     std::string last_transcription_error = {};
     // Ids into topic_service's registry (topic_service::Topic::id) -- an orthogonal
@@ -153,14 +156,36 @@ bool UpdateRecordingTag(const std::string& recording_id, RecordingTag tag);
 // already treat an id with no matching registry entry as simply absent (see topic_service.h), so
 // an orphaned id here is harmless. Does not affect archive counts, so no re-aggregation.
 bool SetRecordingTopics(const std::string& recording_id, const std::vector<std::string>& topic_ids);
-// Ends the one automatic retry attempt for a note whose transcription failed: clears the
-// pending flag but leaves has_transcript false so the manual "Transcribe" button still shows.
+// Drops a recording from the automatic retry queue without recording a failure (e.g. its audio is
+// gone, so there is nothing to transcribe).
 bool ClearPendingTranscription(const std::string& recording_id);
-// Records why the most recent transcription attempt failed (has_transcript stays false).
-// Cleared automatically the next time SaveTranscript succeeds for the same recording. Safe to
-// call for any of the three attempt paths (initial post-recording, manual retry, automatic
-// offline retry) -- whichever one hits the failure.
-bool SaveTranscriptionFailure(const std::string& recording_id, const std::string& error_message);
+// Puts a recording in the automatic retry queue with a fresh set of attempts.
+bool QueueTranscription(const std::string& recording_id);
+// Same for every recording that has audio but no transcript. `count` receives how many are queued.
+// Returns false if the archive couldn't be read or some recordings couldn't be updated.
+bool QueueAudioOnlyTranscriptions(int* count);
+
+// Automatic retries stop after this many failed attempts; a manual Transcribe starts over.
+inline constexpr int kMaxTranscriptionAttempts = 5;
+
+enum class AttemptOrigin : uint8_t {
+    // A new recording or a manual Transcribe: starts the attempt count over.
+    kUser = 0,
+    kAutomatic,
+};
+
+struct FailureResult {
+    bool saved = false;
+    // Whether the recording stays queued for an automatic retry.
+    bool still_pending = false;
+};
+
+// Records why the most recent transcription attempt failed (has_transcript stays false), and keeps
+// the recording queued if the failure is `retryable` and it has attempts left. The message is
+// cleared the next time SaveTranscript succeeds for the same recording.
+FailureResult SaveTranscriptionFailure(const std::string& recording_id,
+                                       const std::string& error_message, bool retryable,
+                                       AttemptOrigin origin);
 // Manually archive (or restore) a todo now, ahead of (or instead of) the age-based sweep.
 // Archiving deletes the recording's .wav in place (its .json/.txt sidecars stay under todos/) so
 // it keeps showing up, just without audio. Restoring (archived=false) does not bring the audio

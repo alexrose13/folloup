@@ -12,7 +12,8 @@ constexpr auto kTitleRole = design::TypographyRole::kHeadingH1;
 constexpr int kSideInset = design::spacing::k16;
 constexpr int kTopGap = design::spacing::k16;
 constexpr int kTitleBottomGap = design::spacing::k24;
-constexpr int kMenuManualGap = design::spacing::k24;
+constexpr int kMenuButtonsGap = design::spacing::k24;
+constexpr int kButtonGap = design::spacing::k16;
 
 constexpr std::array<const char*, kSettingsMenuItemCount> kSettingsMenuLabels = {
     "Network", "Time", "Storage", "Todos", "Topics",
@@ -41,6 +42,7 @@ MenuContainerStyle MenuStyle(int width)
 
 struct Layout {
     int menu_y = 0;
+    UiRect transcribe_all_button = {};
     UiRect manual_button = {};
 };
 
@@ -57,11 +59,15 @@ Layout BuildLayout(int portrait_width, int portrait_height, const SettingsPageSt
     const UiRect menu_bounds =
         MenuContainerBounds(kSideInset, layout.menu_y, MenuState(state), MenuStyle(page_width));
 
-    ButtonStyle manual_style = {};
-    manual_style.width = page_width;
-    manual_style.center_label = true;
-    layout.manual_button = ButtonBounds(kSideInset, menu_bounds.bottom() + kMenuManualGap,
-                                        state.manual_button, manual_style);
+    ButtonStyle button_style = {};
+    button_style.width = page_width;
+    button_style.center_label = true;
+    layout.transcribe_all_button =
+        ButtonBounds(kSideInset, menu_bounds.bottom() + kMenuButtonsGap,
+                     state.transcribe_all_button, button_style);
+    layout.manual_button =
+        ButtonBounds(kSideInset, layout.transcribe_all_button.bottom() + kButtonGap,
+                     state.manual_button, button_style);
     return layout;
 }
 
@@ -109,6 +115,13 @@ bool HitTestSettingsMenuItem(int portrait_width,
         }
     }
     return false;
+}
+
+UiRect SettingsTranscribeAllButtonBounds(int portrait_width,
+                                         int portrait_height,
+                                         const SettingsPageState& state)
+{
+    return BuildLayout(portrait_width, portrait_height, state).transcribe_all_button;
 }
 
 UiRect SettingsManualButtonBounds(int portrait_width,
@@ -170,11 +183,14 @@ void DrawSettingsPage(uint8_t* framebuffer,
                     bounds.y, item, item_style);
     }
 
-    ButtonStyle manual_style = {};
-    manual_style.width = layout.manual_button.width;
-    manual_style.center_label = true;
+    ButtonStyle button_style = {};
+    button_style.width = layout.manual_button.width;
+    button_style.center_label = true;
     DrawButton(framebuffer, raw_width, raw_height, portrait_width, portrait_height,
-              layout.manual_button.x, layout.manual_button.y, state.manual_button, manual_style);
+              layout.transcribe_all_button.x, layout.transcribe_all_button.y,
+              state.transcribe_all_button, button_style);
+    DrawButton(framebuffer, raw_width, raw_height, portrait_width, portrait_height,
+              layout.manual_button.x, layout.manual_button.y, state.manual_button, button_style);
 
     DrawGlobalFooter(framebuffer, raw_width, raw_height, portrait_width, portrait_height,
                      footer_state);

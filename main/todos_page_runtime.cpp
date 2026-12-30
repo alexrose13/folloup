@@ -8,6 +8,7 @@
 #include "epaper_ui/todos_page.h"
 #include "esp_log.h"
 #include "clip_playback_runtime.h"
+#include "clip_transcription_runtime.h"
 #include "overlay_runtime.h"
 #include "recording_archive_service.h"
 #include "shared_page_interactions.h"
@@ -23,6 +24,7 @@ constexpr int32_t kItemIndexMask = (1 << kItemIndexBits) - 1;
 
 enum class ItemAction : uint8_t {
     kPlayRecording,
+    kTranscribe,
     kViewDetails,
     kFollowUp,
     kComplete,
@@ -263,6 +265,10 @@ bool ShowItemActionsModal()
         if (entry->has_audio_file) {
             modal.items.push_back({"Play recording"});
             s_item_actions.push_back(ItemAction::kPlayRecording);
+            if (!entry->has_transcript) {
+                modal.items.push_back({"Transcribe"});
+                s_item_actions.push_back(ItemAction::kTranscribe);
+            }
         }
         modal.items.push_back({"View details"});
         s_item_actions.push_back(ItemAction::kViewDetails);
@@ -318,6 +324,9 @@ bool HandleItemActionSelection(int selected_index)
             // Streams on a worker; the modal closes immediately rather than blocking the
             // submit chain for the length of the clip.
             (void)clip_playback_runtime::PlayFileAsync(entry.recording_path);
+            break;
+        case ItemAction::kTranscribe:
+            (void)clip_transcription_runtime::TranscribeAsync(entry.recording_id);
             break;
         case ItemAction::kViewDetails: {
             std::lock_guard<std::mutex> lock(s_mutex);

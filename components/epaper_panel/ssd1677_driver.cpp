@@ -11,16 +11,6 @@
 namespace {
 
 constexpr const char* kTag = "Ssd1677";
-// Consecutive differential updates before the contrast fade becomes visible enough to
-// need every pixel re-driven. Soft budget only: once it is hit, the next RefreshTransition()
-// does the clean, so the flash lands on a screen change rather than mid-navigation or while
-// the user is reading.
-constexpr int kMaxPartialRefreshesBeforeFlush = 8;
-// Hard backstop, enforced inline by RefreshPartialFullScreen(): bounds how far ghosting can grow under continuous, gapless input.
-constexpr int kHardPartialRefreshCeiling = kMaxPartialRefreshesBeforeFlush * 5 / 2;
-// The single-flash clean is gentler than the mode-1 waveform, so the latter still has to run
-// now and then. Light-sleep entry normally gets there first (see display_service).
-constexpr int kMaxQuickCleansBeforeFull = 10;
 // Display Update Control 2 (0x22) sequences, matching the `followup` esp-epaper driver
 // that is proven on this panel: 0xF7 drives the mode-1 full waveform, 0xFF the mode-2
 // differential waveform used for partials.
@@ -316,7 +306,7 @@ esp_err_t EpaperPanel::RefreshPartialFullScreen()
     // not change gets no drive at all and its contrast decays -- the screen goes visibly
     // lighter across a run of partials. RefreshTransition restores it at the next screen
     // change; this ceiling covers continuous input on a single screen.
-    if (!CanPartialRefresh(kHardPartialRefreshCeiling)) {
+    if (!CanPartialRefresh(clean_policy_.load(std::memory_order_relaxed)->max_partials)) {
         return RefreshQuickClean();
     }
 
@@ -336,7 +326,7 @@ esp_err_t EpaperPanel::RefreshQuickClean()
     }
     ResetMetrics();
     ESP_RETURN_ON_ERROR(ResumeFromSleep(), kTag, "resume failed");
-    if (RequiresBaseRefresh() || quick_clean_count_ >= kMaxQuickCleansBeforeFull) {
+    if (RequiresBaseRefresh() || quick_clean_count_ >= clean_policy_.load(std::memory_order_relaxed)->quick_cleans_before_full) {
         return RefreshFullBase();
     }
 
@@ -401,7 +391,8 @@ esp_err_t EpaperPanel::Sleep()
 
 bool EpaperPanel::NeedsGhostingFlush() const
 {
-    return partial_refresh_count_ >= kMaxPartialRefreshesBeforeFlush;
+    return partial_refresh_count_ >=
+           clean_policy_.load(std::memory_order_relaxed)->partials_before_clean;
 }
 
 bool EpaperPanel::HasUpdatesSinceFull() const

@@ -34,6 +34,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "waveshare_board_config.h"
 
 namespace display_service {
@@ -43,6 +44,23 @@ constexpr const char* kTag = "DisplayService";
 constexpr int kPortraitWidth = WAVESHARE_EPD_HEIGHT;
 constexpr int kPortraitHeight = WAVESHARE_EPD_WIDTH;
 constexpr uint32_t kDisplayTaskStackWords = 4096;
+constexpr const char* kNvsNamespace = "display";
+constexpr const char* kRefreshProfileNvsKey = "profile";
+
+constexpr EpaperCleanPolicy kFastCleanPolicy = {
+    .partials_before_clean = 16,
+    .max_partials = 40,
+    .quick_cleans_before_full = 10,
+};
+// Cleaning on every screen change would reach the slow full waveform every few minutes at the
+// default limit, and each clean leaves far less behind, so that limit is higher here.
+constexpr EpaperCleanPolicy kCrispCleanPolicy = {
+    .partials_before_clean = 0,
+    .max_partials = 10,
+    .quick_cleans_before_full = 30,
+};
+
+std::atomic<RefreshProfile> s_refresh_profile{RefreshProfile::kBalanced};
 
 enum class DisplayCommandType {
     kSetScreen,
@@ -178,6 +196,37 @@ EpaperPanel& Panel()
 {
     static EpaperPanel panel(WAVESHARE_EPD_WIDTH, WAVESHARE_EPD_HEIGHT, BuildPanelConfig());
     return panel;
+}
+
+void ApplyRefreshProfile(RefreshProfile profile)
+{
+    s_refresh_profile.store(profile, std::memory_order_relaxed);
+    switch (profile) {
+        case RefreshProfile::kFast:
+            Panel().SetCleanPolicy(kFastCleanPolicy);
+            break;
+        case RefreshProfile::kCrisp:
+            Panel().SetCleanPolicy(kCrispCleanPolicy);
+            break;
+        case RefreshProfile::kBalanced:
+        default:
+            Panel().SetCleanPolicy(kEpaperDefaultCleanPolicy);
+            break;
+    }
+}
+
+void LoadRefreshProfile()
+{
+    nvs_handle_t handle = 0;
+    uint8_t value = static_cast<uint8_t>(RefreshProfile::kBalanced);
+    if (nvs_open(kNvsNamespace, NVS_READONLY, &handle) == ESP_OK) {
+        (void)nvs_get_u8(handle, kRefreshProfileNvsKey, &value);
+        nvs_close(handle);
+    }
+    if (value > static_cast<uint8_t>(RefreshProfile::kCrisp)) {
+        value = static_cast<uint8_t>(RefreshProfile::kBalanced);
+    }
+    ApplyRefreshProfile(static_cast<RefreshProfile>(value));
 }
 
 const RenderSnapshot& CaptureRenderSnapshot()
@@ -1332,6 +1381,7 @@ esp_err_t Init()
 
     EpaperPanel& panel = Panel();
     ESP_RETURN_ON_ERROR(panel.Initialize(), kTag, "panel initialize failed");
+    LoadRefreshProfile();
     {
         std::lock_guard<std::mutex> lock(s_panel_mutex);
         ESP_RETURN_ON_ERROR(ApplyStartupSplash(),
@@ -1348,6 +1398,27 @@ esp_err_t Init()
 bool IsInitialized()
 {
     return s_initialized;
+}
+
+RefreshProfile GetRefreshProfile()
+{
+    return s_refresh_profile.load(std::memory_order_relaxed);
+}
+
+esp_err_t SetRefreshProfile(RefreshProfile profile)
+{
+    ApplyRefreshProfile(profile);
+    ESP_LOGI(kTag, "Refresh profile set: %d", static_cast<int>(profile));
+
+    nvs_handle_t handle = 0;
+    ESP_RETURN_ON_ERROR(nvs_open(kNvsNamespace, NVS_READWRITE, &handle), kTag,
+                        "refresh profile nvs_open failed");
+    esp_err_t err = nvs_set_u8(handle, kRefreshProfileNvsKey, static_cast<uint8_t>(profile));
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err;
 }
 
 int PortraitWidth()

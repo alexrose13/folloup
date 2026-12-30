@@ -1,6 +1,7 @@
 #ifndef EPAPER_PANEL_H_
 #define EPAPER_PANEL_H_
 
+#include <atomic>
 #include <cstdint>
 
 #include "driver/gpio.h"
@@ -42,6 +43,23 @@ struct EpaperPanelConfig {
     uint8_t busy_level = 1;
 };
 
+// How far ghosting may build up before the panel cleans itself. Counts are partial updates of
+// any kind, so moving a selection uses the budget just as a screen change does.
+struct EpaperCleanPolicy {
+    // Soft budget: once this many partials have run, the next RefreshTransition() cleans, so the
+    // flash lands on a screen change rather than mid-navigation or while the user is reading.
+    // 0 cleans on every transition.
+    int partials_before_clean = 8;
+    // Hard backstop, enforced inline by RefreshPartialFullScreen(): bounds ghosting under
+    // continuous input on a single screen.
+    int max_partials = 20;
+    // The single-flash clean is gentler than the mode-1 waveform, so the latter still has to
+    // run now and then. Light-sleep entry normally gets there first (see display_service).
+    int quick_cleans_before_full = 10;
+};
+
+inline constexpr EpaperCleanPolicy kEpaperDefaultCleanPolicy = {};
+
 class EpaperPanel {
 public:
     EpaperPanel(int width, int height, const EpaperPanelConfig& config);
@@ -67,6 +85,12 @@ public:
     esp_err_t RefreshPartialFullScreen();
     esp_err_t Sleep();
     void Clear(bool white = true);
+    // `policy` must outlive the panel. Safe to call from any task, also during a refresh; it
+    // applies from the next one.
+    void SetCleanPolicy(const EpaperCleanPolicy& policy)
+    {
+        clean_policy_.store(&policy, std::memory_order_relaxed);
+    }
     void ResetMetrics();
 
     uint8_t* framebuffer() { return framebuffer_; }
@@ -125,6 +149,7 @@ private:
     bool wake_refresh_pending_ = false;
     int partial_refresh_count_ = 0;
     int quick_clean_count_ = 0;
+    std::atomic<const EpaperCleanPolicy*> clean_policy_{&kEpaperDefaultCleanPolicy};
     // previous_framebuffer_ matches what the glass shows. Survives panel deep sleep (the
     // image and PSRAM both persist), which is what lets a wake skip the full waveform.
     bool glass_image_known_ = false;

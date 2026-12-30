@@ -8,6 +8,7 @@ using page_navigation::NavigationItemRole;
 constexpr NavigationItemRole kMenuRoles[epaper_ui::kSettingsMenuItemCount] = {
     NavigationItemRole::kSettingsMenuNetwork,
     NavigationItemRole::kSettingsMenuTime,
+    NavigationItemRole::kSettingsMenuDisplay,
     NavigationItemRole::kSettingsMenuStorage,
     NavigationItemRole::kSettingsMenuTodos,
     NavigationItemRole::kSettingsMenuTopics,

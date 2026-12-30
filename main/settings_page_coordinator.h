@@ -5,8 +5,8 @@
 #include "page_navigation/navigation_model.h"
 #include "page_navigation/roving_focus.h"
 
-// Settings is a hub: 4 headings (Network/Time/Storage/Todos), each navigating to a dedicated
-// sub-page, plus Manual (replay onboarding) as a direct action rather than a heading.
+// Settings is a hub: headings that each open a dedicated sub-page (Display opens a
+// picker instead), plus Manual (replay onboarding) as a direct action rather than a heading.
 class SettingsPageCoordinator {
 public:
     SettingsPageCoordinator();

@@ -17,6 +17,8 @@ ActivateResult HandlePrimaryActivate(const SettingsPageCoordinator& coordinator)
         result.intent = ActivateIntent::kShowNetwork;
     } else if (coordinator.IsRoleFocused(NavigationItemRole::kSettingsMenuTime)) {
         result.intent = ActivateIntent::kShowTime;
+    } else if (coordinator.IsRoleFocused(NavigationItemRole::kSettingsMenuDisplay)) {
+        result.intent = ActivateIntent::kShowDisplay;
     } else if (coordinator.IsRoleFocused(NavigationItemRole::kSettingsMenuStorage)) {
         result.intent = ActivateIntent::kShowStorage;
     } else if (coordinator.IsRoleFocused(NavigationItemRole::kSettingsMenuTodos)) {
@@ -50,6 +52,11 @@ void ApplyPrimaryActivateResult(const ActivateResult& result, const ActivateCall
         case ActivateIntent::kShowTime:
             if (callbacks.show_time) {
                 callbacks.show_time();
+            }
+            break;
+        case ActivateIntent::kShowDisplay:
+            if (callbacks.show_display) {
+                callbacks.show_display();
             }
             break;
         case ActivateIntent::kShowStorage:

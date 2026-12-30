@@ -12,6 +12,7 @@
 #include "button_service.h"
 #include "device_sleep_service.h"
 #include "device_sleep_runtime.h"
+#include "display_mode_runtime.h"
 #include "display_service.h"
 #include "esp_err.h"
 #include "esp_log.h"
@@ -1067,6 +1068,7 @@ void HandleRecordingSessionEvent(const recording_session_service::Event& event, 
         case recording_session_service::Phase::kAwaitingTagSelection: {
             time_page_runtime::ClearPendingSelectModal();
             settings_todos_page_runtime::ClearPendingSelectModal();
+            display_mode_runtime::ClearPendingSelectModal();
             const esp_err_t err =
                 overlay_runtime::ShowSelectModal(BuildRecordingTagSelectModalState());
             FlushOverlayFeedback();
@@ -1447,6 +1449,7 @@ void ClearPendingSelectModals()
     (void)settings_topics_page_runtime::HandleItemActionSelection(-1);
     time_page_runtime::ClearPendingSelectModal();
     settings_todos_page_runtime::ClearPendingSelectModal();
+    display_mode_runtime::ClearPendingSelectModal();
     details_page_runtime::ClearPendingSelectModal();
 }
 
@@ -1467,6 +1470,8 @@ void HandleDispatchedButtonEvent(const button_service::ButtonEventInfo& event)
             !follow_up_page_runtime::HandleItemActionSelection(
                 overlay_result.select_modal_selected_index) &&
             !time_page_runtime::HandleSelectModalSubmit(
+                overlay_result.select_modal_selected_index) &&
+            !display_mode_runtime::HandleSelectModalSubmit(
                 overlay_result.select_modal_selected_index) &&
             !settings_todos_page_runtime::HandleSelectModalSubmit(
                 overlay_result.select_modal_selected_index) &&

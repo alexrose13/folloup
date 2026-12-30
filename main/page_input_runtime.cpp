@@ -5,6 +5,7 @@
 #include "dashboard_page_interactions.h"
 #include "dashboard_page_runtime.h"
 #include "details_page_interactions.h"
+#include "display_mode_runtime.h"
 #include "details_page_runtime.h"
 #include "follow_up_page_interactions.h"
 #include "follow_up_page_runtime.h"
@@ -635,6 +636,7 @@ ButtonResult ApplySettingsActivateResult(const settings_page_interactions::Activ
     callbacks.show_time = [&result]() {
         result.footer_item = footer_runtime::FooterFocusItem::kTime;
     };
+    callbacks.show_display = []() { (void)display_mode_runtime::ShowPicker(); };
     callbacks.show_storage = []() {
         // Deferred so the screen change happens after input dispatch; app_shell polls for it,
         // same pattern as Manual's onboarding_page_runtime::RequestManualLaunch().

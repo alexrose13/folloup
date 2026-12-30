@@ -59,7 +59,8 @@ A few things worth knowing up front:
   should need in normal use.
 - The screen is e-paper: black-and-white, and it needs an occasional
   **flash** to clear faint leftovers of earlier screens. Most changes redraw
-  without one; every so often opening a new screen flashes once. The longer,
+  without one; every so often opening a new screen flashes once (you can change how
+  often in [Settings](#display)). The longer,
   repeated flashing is kept for starting up, shutting down, and going into
   deep sleep, plus a rare full clean. This is normal.
 
@@ -259,11 +260,12 @@ it up instead of a summary.
 
 ## Settings
 
-Settings is a hub, like a phone's settings app: five headings, each
-opening its own page, plus one action below them:
+Settings is a hub, like a phone's settings app: six headings, plus
+one action below them:
 
 - **Network** — WiFi and Access Point.
 - **Time** — timezone and clock.
+- **Display** — how often the screen flashes to clean itself.
 - **Storage** — SD card status and management.
 - **Todos** — todo archiving.
 - **Topics** — create, rename, and delete topics.
@@ -271,7 +273,8 @@ opening its own page, plus one action below them:
   a heading — it's a direct action, since there's nothing to configure on
   it.
 
-Select a heading to open its page. Every one of those pages has its own
+Select a heading to open its page (Display opens a short menu instead).
+Every one of those pages has its own
 **Back** button at the bottom that returns you to this Settings hub, and
 tapping the Record button does the same. The
 footer's **Home** icon, on any of them, is different — it jumps straight
@@ -297,6 +300,22 @@ Set your timezone from a picker, or enter the date and time by hand in the
 fields provided (hour, minute, AM/PM, month, day, year). Press **Sync &
 Save** when you're done — it both saves what you entered and re-syncs the
 clock.
+
+### Display
+
+E-paper keeps faint leftovers of earlier screens, and a flash clears them.
+Choose how often that happens:
+
+- **Fast** — the fewest flashes, and the most leftovers. Good if flashing
+  bothers you.
+- **Balanced** — an occasional flash when you open a new screen. This is
+  the default.
+- **Crisp** — one flash every time the screen changes, for the cleanest
+  image. Each change takes about twice as long.
+
+A check mark shows the current choice. A new choice takes effect right away
+and is kept when you turn the device off. In every mode, moving a selection
+stays quiet, apart from one flash after a long stretch on the same screen.
 
 ### Storage
 

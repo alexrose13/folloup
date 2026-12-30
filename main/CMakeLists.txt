@@ -13,6 +13,7 @@ idf_component_register(SRCS "onboarding_page_runtime.cpp" "onboarding_page_inter
                             "settings_storage_page_runtime.cpp"
                             "settings_storage_page_interactions.cpp"
                             "settings_storage_page_coordinator.cpp"
+                            "display_mode_runtime.cpp"
                             "settings_todos_page_runtime.cpp"
                             "settings_todos_page_interactions.cpp"
                             "settings_todos_page_coordinator.cpp"

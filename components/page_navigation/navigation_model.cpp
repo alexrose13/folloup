@@ -69,7 +69,7 @@ NavigationModel BuildSettingsPageNavigationModel()
     NavigationModel model = {};
     model.scope = NavigationScope::kSettings;
 
-    // Settings is a hub: 4 headings that navigate to a dedicated sub-page, plus Manual (replay
+    // Settings is a hub: headings that each open a sub-page or picker, plus Manual (replay
     // onboarding) as a direct action rather than a heading -- it's a one-shot action, not
     // something to configure.
     AddItem(model, NavigationItemSection::kSettingsPageMenu,
@@ -77,15 +77,17 @@ NavigationModel BuildSettingsPageNavigationModel()
     AddItem(model, NavigationItemSection::kSettingsPageMenu,
             NavigationItemRole::kSettingsMenuTime, 1);
     AddItem(model, NavigationItemSection::kSettingsPageMenu,
-            NavigationItemRole::kSettingsMenuStorage, 2);
+            NavigationItemRole::kSettingsMenuDisplay, 2);
     AddItem(model, NavigationItemSection::kSettingsPageMenu,
-            NavigationItemRole::kSettingsMenuTodos, 3);
+            NavigationItemRole::kSettingsMenuStorage, 3);
     AddItem(model, NavigationItemSection::kSettingsPageMenu,
-            NavigationItemRole::kSettingsMenuTopics, 4);
+            NavigationItemRole::kSettingsMenuTodos, 4);
+    AddItem(model, NavigationItemSection::kSettingsPageMenu,
+            NavigationItemRole::kSettingsMenuTopics, 5);
     AddItem(model,
             NavigationItemSection::kSettingsPageMenu,
             NavigationItemRole::kSettingsManualOnboardingButton,
-            5);
+            6);
     AddFooterItems(model, /*is_home_screen=*/false);
     return model;
 }

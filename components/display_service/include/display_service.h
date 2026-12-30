@@ -74,6 +74,14 @@ struct RefreshRequest {
     RefreshScope scope = RefreshScope::kScreen;
 };
 
+// The user's choice of how often the screen cleans itself. It changes when flashes happen, not
+// how fast one update runs. Values are persisted; do not renumber.
+enum class RefreshProfile : uint8_t {
+    kFast = 0,      // fewest flashes, most ghosting
+    kBalanced = 1,  // default
+    kCrisp = 2,     // cleans on every kTransition refresh
+};
+
 enum class OverlayRefreshPolicy {
     // Rebuild the underlay from the current screen with a PARTIAL refresh. Used
     // for overlay show/move and for dismissing SMALL overlays (card modals,
@@ -101,6 +109,10 @@ OverlayRefreshPolicy MergeOverlayRefreshPolicy(OverlayRefreshPolicy lhs,
 
 esp_err_t Init();
 bool IsInitialized();
+RefreshProfile GetRefreshProfile();
+// Applies from the next refresh and persists to NVS. On a save error the profile still applies
+// until restart.
+esp_err_t SetRefreshProfile(RefreshProfile profile);
 int PortraitWidth();
 int PortraitHeight();
 ScreenId GetCurrentScreen();

@@ -342,11 +342,23 @@ Navigation, lock/unlock, wake and large-overlay dismissal request
 | Situation | Drive |
 | --- | --- |
 | Normal screen change | One partial update, no flash |
-| 8 or more partials since the last clean | `RefreshQuickClean()`: inverse of the new frame, then the new frame, both with the partial waveform (one flash) |
-| 10 quick cleans since the last full refresh | Full waveform |
+| Clean budget spent (partials since the last clean, see below) | `RefreshQuickClean()`: inverse of the new frame, then the new frame, both with the partial waveform (one flash) |
+| Quick-clean limit reached since the last full refresh | Full waveform |
 
-Partials that stay on one screen (scrolling, focus moves) never flash until a
-hard ceiling of 20, which triggers a quick clean. `RefreshMode::kFull` is the
+The user picks the limits in Settings → Display. `display_service` owns the
+`RefreshProfile`, persists it in NVS (`display`/`profile`) and hands the panel an
+`EpaperCleanPolicy`; it applies from the next refresh:
+
+| Profile | Partials before a transition cleans | Hard ceiling | Quick cleans before a full waveform |
+| --- | --- | --- | --- |
+| Fast | 16 | 40 | 10 |
+| Balanced (default) | 8 | 20 | 10 |
+| Crisp | 0 (every transition) | 10 | 30 |
+
+Every partial counts, including focus moves. Partials that stay on one screen
+(scrolling, focus moves) never flash until the hard ceiling, which triggers a
+quick clean. A profile changes how often the panel cleans, not how fast one
+update runs. `RefreshMode::kFull` is the
 slow, many-flash waveform and is reserved for boot, shutdown, light-sleep entry
 and the Wi-Fi page's manual refresh.
 
@@ -854,6 +866,7 @@ Runtime-persisted settings live in service-owned NVS namespaces:
 - `wifi`: `ssid`, `password`
 - `timezone`: `enabled`, `tz_name`, `location`, `time_src`, `ntp_sync`,
   `ntp_epoch`
+- `display`: `profile` (refresh profile chosen in Settings → Display, `display_service`)
 - `rec_archive_cfg`: `days` (todo archive-after-days setting, `recording_archive_service`;
   deliberately a separate namespace from `recording_archive_service`'s own internal
   `rec_archive`/`counts` cached-counts blob, which isn't a user setting)

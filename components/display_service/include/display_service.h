@@ -78,12 +78,14 @@ struct RefreshRequest {
     RefreshScope scope = RefreshScope::kScreen;
 };
 
-// The user's choice of how often the screen cleans itself. It changes when flashes happen, not
-// how fast one update runs. Values are persisted; do not renumber.
+// The user's choice of how the screen refreshes. The first three change how often it cleans
+// itself, not how fast one update runs. Values are persisted; do not renumber.
 enum class RefreshProfile : uint8_t {
     kFast = 0,      // fewest flashes, most ghosting
     kBalanced = 1,  // default
     kCrisp = 2,     // cleans on every kTransition refresh
+    // Quicker partial updates from a custom panel waveform. Cleans more often than kBalanced.
+    kExperimental = 3,
 };
 
 enum class OverlayRefreshPolicy {

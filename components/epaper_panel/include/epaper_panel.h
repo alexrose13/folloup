@@ -60,6 +60,17 @@ struct EpaperCleanPolicy {
 
 inline constexpr EpaperCleanPolicy kEpaperDefaultCleanPolicy = {};
 
+// A waveform for partial updates, sent to the controller's volatile waveform register instead of
+// using the one stored in the panel. It holds switching patterns and timing only: the drive
+// voltages stay the panel's own.
+struct EpaperPartialWaveform {
+    uint8_t table[105];
+};
+
+// Runs the partial update's 17 frames at a higher frame rate. Fixed timing: unlike the panel's
+// built-in waveform it does not adapt to temperature.
+extern const EpaperPartialWaveform kEpaperQuickPartialWaveform;
+
 class EpaperPanel {
 public:
     EpaperPanel(int width, int height, const EpaperPanelConfig& config);
@@ -91,6 +102,13 @@ public:
     void SetCleanPolicy(const EpaperCleanPolicy& policy)
     {
         clean_policy_.store(&policy, std::memory_order_relaxed);
+    }
+    // Waveform for single partial updates; nullptr (the default) uses the panel's own. Cleans
+    // and full refreshes always use the panel's own, and so does the first partial after a
+    // panel reset. Same lifetime and threading rules as SetCleanPolicy.
+    void SetPartialWaveform(const EpaperPartialWaveform* waveform)
+    {
+        partial_waveform_.store(waveform, std::memory_order_relaxed);
     }
     void ResetMetrics();
 
@@ -125,12 +143,15 @@ private:
     esp_err_t InitPartial();
     esp_err_t DisplayFullBase();
     esp_err_t ResumeFromSleep();
-    // One partial-waveform drive from previous_image to current_image.
+    // One partial drive from previous_image to current_image. A null waveform means the
+    // panel's built-in one.
     esp_err_t DrivePartial(const uint8_t* previous_image, bool invert_previous,
-                           const uint8_t* current_image, bool invert_current);
+                           const uint8_t* current_image, bool invert_current,
+                           const EpaperPartialWaveform* waveform);
+    esp_err_t SelectPartialWaveform(const EpaperPartialWaveform* waveform);
     esp_err_t TurnOnDisplay();
     esp_err_t TurnOnDisplayFast();
-    esp_err_t TurnOnDisplayPart();
+    esp_err_t TurnOnDisplayPart(bool custom_waveform);
     void CopyFramebufferToPrevious();
     void SetCs(int level);
     void SetDc(int level);
@@ -151,6 +172,12 @@ private:
     int partial_refresh_count_ = 0;
     int quick_clean_count_ = 0;
     std::atomic<const EpaperCleanPolicy*> clean_policy_{&kEpaperDefaultCleanPolicy};
+    std::atomic<const EpaperPartialWaveform*> partial_waveform_{nullptr};
+    // The custom waveform now in the controller, or nullptr. A reset clears it.
+    const EpaperPartialWaveform* loaded_waveform_ = nullptr;
+    // A built-in partial has run since the last reset. It leaves the panel's own partial drive
+    // voltages in the controller, which a custom waveform then relies on.
+    bool built_in_partial_ran_ = false;
     // previous_framebuffer_ matches what the glass shows. Survives panel deep sleep (the
     // image and PSRAM both persist), which is what lets a wake skip the full waveform.
     bool glass_image_known_ = false;

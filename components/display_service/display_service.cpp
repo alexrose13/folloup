@@ -60,6 +60,12 @@ constexpr EpaperCleanPolicy kCrispCleanPolicy = {
     .max_partials = 10,
     .quick_cleans_before_full = 30,
 };
+// The quick waveform drives each pixel for less time, so leftovers are expected to build up sooner.
+constexpr EpaperCleanPolicy kExperimentalCleanPolicy = {
+    .partials_before_clean = 6,
+    .max_partials = 12,
+    .quick_cleans_before_full = 5,
+};
 
 std::atomic<RefreshProfile> s_refresh_profile{RefreshProfile::kBalanced};
 
@@ -212,7 +218,12 @@ EpaperPanel& Panel()
 void ApplyRefreshProfile(RefreshProfile profile)
 {
     s_refresh_profile.store(profile, std::memory_order_relaxed);
+    Panel().SetPartialWaveform(
+        profile == RefreshProfile::kExperimental ? &kEpaperQuickPartialWaveform : nullptr);
     switch (profile) {
+        case RefreshProfile::kExperimental:
+            Panel().SetCleanPolicy(kExperimentalCleanPolicy);
+            break;
         case RefreshProfile::kFast:
             Panel().SetCleanPolicy(kFastCleanPolicy);
             break;
@@ -234,7 +245,7 @@ void LoadRefreshProfile()
         (void)nvs_get_u8(handle, kRefreshProfileNvsKey, &value);
         nvs_close(handle);
     }
-    if (value > static_cast<uint8_t>(RefreshProfile::kCrisp)) {
+    if (value > static_cast<uint8_t>(RefreshProfile::kExperimental)) {
         value = static_cast<uint8_t>(RefreshProfile::kBalanced);
     }
     ApplyRefreshProfile(static_cast<RefreshProfile>(value));
@@ -629,6 +640,22 @@ const char* OverlayRefreshPolicyName(OverlayRefreshPolicy policy)
 
 esp_err_t RefreshCurrentScreenLocked(RefreshMode refresh_mode);
 
+// Runs one refresh. If it fails in the experimental mode (the panel never reported that it had
+// finished), returns to Balanced and redraws with the full waveform, which also resets the panel.
+// Not saved, because an NVS write does not belong on this task's small stack: the saved choice is
+// tried again after a restart.
+esp_err_t DrivePanel(EpaperPanel& panel, esp_err_t (EpaperPanel::*refresh)())
+{
+    const esp_err_t err = (panel.*refresh)();
+    if (err == ESP_OK ||
+        s_refresh_profile.load(std::memory_order_relaxed) != RefreshProfile::kExperimental) {
+        return err;
+    }
+    ESP_LOGW(kTag, "Experimental refresh failed (%s); returning to Balanced", esp_err_to_name(err));
+    ApplyRefreshProfile(RefreshProfile::kBalanced);
+    return panel.RefreshFullBase();
+}
+
 esp_err_t RefreshForMode(EpaperPanel& panel, RefreshMode refresh_mode)
 {
     // Logged on every panel drive so a refresh complaint can be read off the device
@@ -639,14 +666,14 @@ esp_err_t RefreshForMode(EpaperPanel& panel, RefreshMode refresh_mode)
              static_cast<int>(s_current_screen.load(std::memory_order_relaxed)));
     switch (refresh_mode) {
         case RefreshMode::kFull:
-            return panel.RefreshFullBase();
+            return DrivePanel(panel, &EpaperPanel::RefreshFullBase);
         case RefreshMode::kFast:
-            return panel.RefreshFastBase();
+            return DrivePanel(panel, &EpaperPanel::RefreshFastBase);
         case RefreshMode::kTransition:
-            return panel.RefreshTransition();
+            return DrivePanel(panel, &EpaperPanel::RefreshTransition);
         case RefreshMode::kPartial:
         default:
-            return panel.RefreshPartialFullScreen();
+            return DrivePanel(panel, &EpaperPanel::RefreshPartialFullScreen);
     }
 }
 
@@ -1209,7 +1236,7 @@ esp_err_t RefreshCurrentScreenRegionLocked()
     DrawCurrentOverlays(panel.framebuffer(), snapshot);
 
     RefreshBusyGuard refresh_busy;
-    const esp_err_t err = panel.RefreshPartialFullScreen();
+    const esp_err_t err = DrivePanel(panel, &EpaperPanel::RefreshPartialFullScreen);
     if (err != ESP_OK) {
         return err;
     }
@@ -1227,7 +1254,7 @@ esp_err_t ApplyStartupSplash()
                                 kPortraitWidth, kPortraitHeight);
 
     RefreshBusyGuard refresh_busy;
-    const esp_err_t err = panel.RefreshFullBase();
+    const esp_err_t err = DrivePanel(panel, &EpaperPanel::RefreshFullBase);
     if (err != ESP_OK) {
         return err;
     }
@@ -1305,7 +1332,7 @@ esp_err_t RefreshOverlayStateLocked(OverlayRefreshPolicy policy)
     DrawCurrentOverlays(panel.framebuffer(), snapshot);
 
     RefreshBusyGuard refresh_busy;
-    const esp_err_t err = panel.RefreshPartialFullScreen();
+    const esp_err_t err = DrivePanel(panel, &EpaperPanel::RefreshPartialFullScreen);
     if (err != ESP_OK) {
         return err;
     }

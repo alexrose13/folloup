@@ -372,13 +372,29 @@ The user picks the limits in Settings → Display. `display_service` owns the
 | Fast | 16 | 40 | 10 |
 | Balanced (default) | 8 | 20 | 10 |
 | Crisp | 0 (every transition) | 10 | 30 |
+| Experimental | 6 | 12 | 5 |
 
 Every partial counts, including focus moves. Partials that stay on one screen
 (scrolling, focus moves) never flash until the hard ceiling, which triggers a
-quick clean. A profile changes how often the panel cleans, not how fast one
-update runs. `RefreshMode::kFull` is the
+quick clean. An update whose frame matches the glass is skipped and counts for
+nothing. `RefreshMode::kFull` is the
 slow, many-flash waveform and is reserved for boot, shutdown, light-sleep entry
 and the Wi-Fi page's manual refresh.
+
+Fast, Balanced and Crisp change how often the panel cleans, not how fast one
+update runs. Experimental also shortens the update: `EpaperPanel` writes
+`kEpaperQuickPartialWaveform` to the controller (`0x32`, volatile) and triggers
+partials with `0xCF`, which skips reloading the built-in waveform. Expected busy
+time is about 0.36 s against 0.51 s (reported for the same panel type, not yet
+measured on this board). Its rules:
+
+- Cleans and full refreshes always use the built-in waveforms. Going back to
+  them after a custom one takes a panel reset (no visible effect).
+- The first partial after any reset or wake uses the built-in waveform.
+- The table has fixed timing, so it does not adapt to temperature, and it never
+  sets drive voltages. Never send `0x30`: it programs the panel's permanent memory.
+- If a refresh fails, `display_service` returns to Balanced until the next
+  restart (or a new choice) and redraws with the full waveform.
 
 ### Overlay refresh suppression
 

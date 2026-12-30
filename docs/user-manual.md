@@ -401,6 +401,12 @@ Choose how often that happens:
   the default.
 - **Crisp** — one flash every time the screen changes, for the cleanest
   image. Each change takes about twice as long.
+- **Experimental: quickest** — each update finishes sooner. This is a trial:
+  expect more leftovers, mostly where black turns white, and more so in a cold
+  room. The screen flashes a little more often than in Balanced to clear them,
+  and those flashes are no quicker. If the screen looks wrong, choose
+  **Balanced**. If the screen stops responding to this mode, Folloup goes back
+  to Balanced by itself until the next restart.
 
 A check mark shows the current choice. A new choice takes effect right away
 and is kept when you turn the device off. In every mode, moving a selection

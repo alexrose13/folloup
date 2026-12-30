@@ -1378,7 +1378,14 @@ Current scope:
 - restore the current screen with a transition refresh after display wake or
   light-sleep recovery
 - log panel refresh metrics and expose refresh-in-progress state for
-  auto-sleep blocking
+  auto-sleep blocking. `draw=` is the time spent rendering the frame, `busy=` the
+  panel's own waveform (about 0.5 s for a partial, which firmware can't shorten
+  by drawing faster)
+
+Every update redraws the whole page, so fill speed matters. Fills in
+`epaper_ui/render_utils.cpp` work on portrait columns, which are contiguous bits
+in the framebuffer, a byte at a time. Use those helpers for new widgets; filling
+an area with `DrawPortraitPixel` is many times slower.
 
 Current UI state:
 

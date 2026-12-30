@@ -26,6 +26,9 @@ struct FontSelection {
 
 inline int ScaleMetric(int value, const FontSelection& selection)
 {
+    if (selection.scale_numerator == selection.scale_denominator) {
+        return value;  // every font at its native size; skips two 64-bit divisions per pixel
+    }
     const int64_t scaled = static_cast<int64_t>(value) * selection.scale_numerator;
     if (scaled >= 0) {
         return static_cast<int>((scaled + (selection.scale_denominator / 2)) /
@@ -135,6 +138,12 @@ void DrawText(const DrawPixelFn& draw_pixel,
                 const size_t bit_index = static_cast<size_t>(row) * glyph->width + col;
                 const size_t byte_index = glyph->bitmap_offset + (bit_index / 8U);
                 if (byte_index >= glyph->bitmap_offset + glyph->bitmap_byte_count) {
+                    continue;
+                }
+                // Step over blank bytes whole. Rows are not byte-aligned, so this may end the
+                // row early; the next row picks up at its own bit.
+                if ((bit_index % 8U) == 0 && selection.font->bitmaps[byte_index] == 0) {
+                    col += 7;
                     continue;
                 }
 

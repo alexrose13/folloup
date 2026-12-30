@@ -30,6 +30,7 @@
 #include "epaper_panel.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "followup_task_config.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -154,10 +155,16 @@ struct RenderSnapshot {
 // so one instance returned by reference is safe and avoids the per-render stack copy.
 RenderSnapshot s_render_snapshot = {};
 
+// Time spent drawing the frame that is about to be driven, for the metrics log. Every draw
+// starts by capturing a snapshot and ends at a RefreshBusyGuard.
+int64_t s_draw_started_us = 0;
+int64_t s_draw_us = 0;
+
 class RefreshBusyGuard {
 public:
     RefreshBusyGuard()
     {
+        s_draw_us = esp_timer_get_time() - s_draw_started_us;
         s_refresh_in_progress.store(true, std::memory_order_relaxed);
     }
 
@@ -231,6 +238,7 @@ void LoadRefreshProfile()
 
 const RenderSnapshot& CaptureRenderSnapshot()
 {
+    s_draw_started_us = esp_timer_get_time();
     std::lock_guard<std::mutex> lock(s_state_mutex);
     RenderSnapshot& snapshot = s_render_snapshot;
     snapshot.status_bar = s_status_bar_state;
@@ -532,7 +540,8 @@ void DrawDetailsUnderlay(uint8_t* framebuffer, const RenderSnapshot& snapshot)
 void LogMetrics(const EpaperPanelMetrics& metrics)
 {
     ESP_LOGI(kTag,
-             "refresh metrics: busy=%lldus spi=%lldus reset=%lldus trigger=%lldus init=%lldus",
+             "refresh metrics: draw=%lldus busy=%lldus spi=%lldus reset=%lldus trigger=%lldus init=%lldus",
+             static_cast<long long>(s_draw_us),
              static_cast<long long>(metrics.panel_busy_us),
              static_cast<long long>(metrics.spi_transfer_us),
              static_cast<long long>(metrics.reset_sequence_us),
@@ -1128,6 +1137,7 @@ esp_err_t RefreshCurrentScreenRegionLocked()
 
 esp_err_t ApplyStartupSplash()
 {
+    s_draw_started_us = esp_timer_get_time();
     EpaperPanel& panel = Panel();
     panel.Clear(true);
     epaper_ui::DrawSplashScreen(panel.framebuffer(), WAVESHARE_EPD_WIDTH, WAVESHARE_EPD_HEIGHT,

@@ -6,127 +6,10 @@
 #include "design_tokens.h"
 #include "epaper_ui/font_renderer.h"
 #include "project_assets.h"
+#include "render_utils.h"
 
 namespace epaper_ui {
 namespace {
-
-void DrawRawPixel(uint8_t* framebuffer, int raw_width, int raw_height, int x, int y, bool black)
-{
-    if (framebuffer == nullptr || x < 0 || y < 0 || x >= raw_width || y >= raw_height) {
-        return;
-    }
-
-    const size_t index = static_cast<size_t>(y) * static_cast<size_t>(raw_width / 8) +
-                         static_cast<size_t>(x / 8);
-    const uint8_t mask = static_cast<uint8_t>(0x80U >> (x & 0x07));
-    if (black) {
-        framebuffer[index] &= static_cast<uint8_t>(~mask);
-    } else {
-        framebuffer[index] |= mask;
-    }
-}
-
-void DrawPortraitPixel(uint8_t* framebuffer,
-                       int raw_width,
-                       int raw_height,
-                       int portrait_width,
-                       int portrait_height,
-                       int x,
-                       int y,
-                       bool black)
-{
-    if (x < 0 || y < 0 || x >= portrait_width || y >= portrait_height) {
-        return;
-    }
-
-    const int raw_x = y;
-    const int raw_y = raw_height - 1 - x;
-    DrawRawPixel(framebuffer, raw_width, raw_height, raw_x, raw_y, black);
-}
-
-bool ShouldDrawBlackForTone(int x, int y, uint8_t tone)
-{
-    if (tone <= design::color::kGray1) {
-        return true;
-    }
-    if (tone <= design::color::kGray2) {
-        return ((x + y) & 1) == 0;
-    }
-    if (tone < design::color::kGray4) {
-        return (x % 2 == 0) && (y % 2 == 0);
-    }
-    return false;
-}
-
-void FillPortraitRect(uint8_t* framebuffer,
-                      int raw_width,
-                      int raw_height,
-                      int portrait_width,
-                      int portrait_height,
-                      int x,
-                      int y,
-                      int width,
-                      int height,
-                      uint8_t tone)
-{
-    for (int row = 0; row < height; ++row) {
-        for (int col = 0; col < width; ++col) {
-            const int px = x + col;
-            const int py = y + row;
-            DrawPortraitPixel(framebuffer,
-                              raw_width,
-                              raw_height,
-                              portrait_width,
-                              portrait_height,
-                              px,
-                              py,
-                              ShouldDrawBlackForTone(px, py, tone));
-        }
-    }
-}
-
-bool AssetPixelSet(const EmbeddedImageAsset& asset, int x, int y)
-{
-    if (asset.data == nullptr || x < 0 || y < 0 || x >= asset.width || y >= asset.height) {
-        return false;
-    }
-
-    const size_t byte_index =
-        static_cast<size_t>(y) * asset.stride_bytes + static_cast<size_t>(x / 8);
-    const uint8_t bit_mask = static_cast<uint8_t>(0x80U >> (x & 0x07));
-    return (asset.data[byte_index] & bit_mask) != 0;
-}
-
-void DrawPortraitMonoAsset(uint8_t* framebuffer,
-                           int raw_width,
-                           int raw_height,
-                           int portrait_width,
-                           int portrait_height,
-                           int x,
-                           int y,
-                           const EmbeddedImageAsset* asset,
-                           uint8_t tone)
-{
-    if (framebuffer == nullptr || asset == nullptr || asset->format != ImageFormat::kMono1) {
-        return;
-    }
-
-    for (int row = 0; row < asset->height; ++row) {
-        for (int col = 0; col < asset->width; ++col) {
-            if (!AssetPixelSet(*asset, col, row)) {
-                continue;
-            }
-            DrawPortraitPixel(framebuffer,
-                              raw_width,
-                              raw_height,
-                              portrait_width,
-                              portrait_height,
-                              x + col,
-                              y + row,
-                              ShouldDrawBlackForTone(x + col, y + row, tone));
-        }
-    }
-}
 
 template <typename DrawFn>
 void DrawOutlined(DrawFn&& draw_fn, int stroke_thickness)
@@ -156,22 +39,16 @@ void DrawOutlinedText(uint8_t* framebuffer,
 {
     DrawOutlined(
         [&](int dx, int dy, uint8_t tone) {
-            epaper_ui::DrawText(
-                [&](int px, int py, uint8_t color) {
-                    DrawPortraitPixel(framebuffer,
-                                      raw_width,
-                                      raw_height,
-                                      portrait_width,
-                                      portrait_height,
-                                      px,
-                                      py,
-                                      ShouldDrawBlackForTone(px, py, color));
-                },
-                x + dx,
-                y + dy,
-                text,
-                tone,
-                role);
+            DrawTypographyText(framebuffer,
+                               raw_width,
+                               raw_height,
+                               portrait_width,
+                               portrait_height,
+                               x + dx,
+                               y + dy,
+                               text,
+                               role,
+                               tone);
         },
         stroke_thickness);
 }
@@ -307,11 +184,22 @@ void DrawStatusBar(uint8_t* framebuffer,
                          raw_height,
                          portrait_width,
                          portrait_height,
-                         0,
-                         0,
-                         portrait_width,
-                         bar_height,
-                         design::status_bar::kBackgroundColor);
+                         {0, 0, portrait_width, bar_height},
+                         design::color::kWhite);
+        // The bar has its own light gray: a black dot on every even row and column, not the
+        // diagonal dither the shared tone uses.
+        for (int y = 0; y < bar_height; y += 2) {
+            for (int x = 0; x < portrait_width; x += 2) {
+                DrawPortraitPixel(framebuffer,
+                                  raw_width,
+                                  raw_height,
+                                  portrait_width,
+                                  portrait_height,
+                                  x,
+                                  y,
+                                  true);
+            }
+        }
     }
 
     const int content_x = design::status_bar::kSidePadding;

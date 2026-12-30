@@ -85,7 +85,7 @@ public:
         if (!focused_date_key.empty()) {
             for (size_t index = 0; index < groups_.size(); ++index) {
                 if (groups_[index].date_key == focused_date_key) {
-                    SetFocusIndex(static_cast<int>(index));
+                    SetFocusedGroup(static_cast<int>(index));
                     break;
                 }
             }
@@ -163,7 +163,7 @@ public:
             return false;
         }
         ExitItemList();
-        return SetFocusIndex(group_index);
+        return SetFocusedGroup(group_index);
     }
 
     bool EnterGroupItem(int group_index, int item_index)
@@ -175,7 +175,7 @@ public:
         if (entries.empty()) {
             return false;
         }
-        SetFocusIndex(group_index);
+        SetFocusedGroup(group_index);
         item_list_active_ = true;
         active_group_index_ = group_index;
         const int clamped = std::clamp(item_index, 0, static_cast<int>(entries.size()) - 1);
@@ -192,7 +192,7 @@ public:
         if (FindEntry(recording_id, &group_index, &entry_index) == nullptr) {
             return false;
         }
-        SetFocusIndex(group_index);
+        SetFocusedGroup(group_index);
         visible_group_index_ = group_index;
         selected_recording_id_ = recording_id;
         if (activate_item_list) {
@@ -271,6 +271,21 @@ public:
     const page_navigation::RovingFocus& focus() const { return focus_; }
 
 private:
+    // A group's index is not its focus position: a page may put other items ahead of its groups
+    // (Todos has the Current/Archived segment control at position 0).
+    bool SetFocusedGroup(int group_index)
+    {
+        for (int position = 0; position < navigation_model_.item_count; ++position) {
+            const page_navigation::NavigationItemDescriptor* item =
+                navigation_model_.ItemAt(position);
+            if (item != nullptr && item->section == group_section_ &&
+                item->role == group_role_ && item->item_index == group_index) {
+                return SetFocusIndex(position);
+            }
+        }
+        return false;
+    }
+
     void UpdateSelectedRecordingId()
     {
         const Entry* entry = SelectedEntry();
